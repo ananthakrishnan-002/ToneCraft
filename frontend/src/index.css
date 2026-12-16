@@ -1,0 +1,71 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ToneCraft Design Tokens — Light (Warm Ivory) & Dark (Evening Charcoal) */
+:root {
+  --bg-primary: #F8F6F2;
+  --bg-secondary: #E9E1D5;
+  --bg-card: #FFFFFF;
+  --text-primary: #252525;
+  --text-secondary: #858585;
+  --accent-primary: #8570B5;
+  --accent-soft: #EEE9F6;
+  --border-color: #E5DFD5;
+}
+
+.dark {
+  --bg-primary: #18181B;
+  --bg-secondary: #222226;
+  --bg-card: #252529;
+  --text-primary: #F5F3EF;
+  --text-secondary: #A1A1AA;
+  --accent-primary: #9D88CE;
+  --accent-soft: #2E293D;
+  --border-color: #323238;
+}
+
+@layer base {
+  html {
+    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    scroll-behavior: smooth;
+  }
+
+  body {
+    background-color: var(--bg-primary);
+    color: var(--text-primary);
+    transition: background-color 0.2s ease, color 0.2s ease;
+    overflow-x: hidden;
+  }
+
+  h1,
+  h2,
+  .font-editorial {
+    font-family: 'Playfair Display', Georgia, serif;
+  }
+
+  /* Native range slider styling for Self-Analysis and Virtual Try-On */
+  input[type='range'] {
+    accent-color: #8570B5;
+    cursor: pointer;
+  }
+}
+
+/* Subtle scrollbar for horizontal swatch strips and racks */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(133, 133, 133, 0.35);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(133, 112, 181, 0.65);
+}
