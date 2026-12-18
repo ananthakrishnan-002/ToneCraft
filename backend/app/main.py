@@ -2,9 +2,28 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from .database import Base, engine
 from .routers import auth, wardrobe
-
+from .routers import analysis, auth, wardrobe
 # Create all SQLite tables if they do not exist yet
+from sqlalchemy import text
+
 Base.metadata.create_all(bind=engine)
+
+
+def ensure_schema_updates() -> None:
+    with engine.begin() as conn:
+        if engine.dialect.name == "sqlite":
+            cols = {row[1] for row in conn.execute(text("PRAGMA table_info(users)")).fetchall()}
+            if "avatar_url" not in cols:
+                conn.execute(text("ALTER TABLE users ADD COLUMN avatar_url TEXT"))
+            trip_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(trips)")).fetchall()}
+            if "day_outfits_json" not in trip_cols:
+                conn.execute(text("ALTER TABLE trips ADD COLUMN day_outfits_json TEXT DEFAULT '{}'"))
+        else:
+            conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url TEXT"))
+            conn.execute(text("ALTER TABLE trips ADD COLUMN IF NOT EXISTS day_outfits_json TEXT DEFAULT '{}'"))
+
+
+ensure_schema_updates()
 
 app = FastAPI(title="ToneCraft API", version="1.0.0")
 
@@ -24,6 +43,7 @@ app.add_middleware(
 
 app.include_router(auth.router)
 app.include_router(wardrobe.router)
+app.include_router(analysis.router)
 
 
 @app.get("/api/health")

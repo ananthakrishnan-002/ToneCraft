@@ -75,9 +75,6 @@ export const LandingPage: React.FC = () => {
 
   // Interactive page states
   const [selectedSeason, setSelectedSeason] = useState<Season>('Autumn');
-  const [billingCycle, setBillingCycle] = useState<'monthly' | 'annual'>(
-    'monthly'
-  );
   const [openFaqIndex, setOpenFaqIndex] = useState<number | null>(0);
 
   const activeProfile = SEASON_PROFILES[selectedSeason];
@@ -85,51 +82,6 @@ export const LandingPage: React.FC = () => {
     user.gender === 'men'
       ? '/dashboard/men-daily-edit'
       : '/dashboard/women-daily-edit';
-
-  const pricingPlans = [
-    {
-      name: 'Starter',
-      price: '$0',
-      period: 'forever',
-      description: 'Essential seasonal palette discovery and starter rack.',
-      featured: false,
-      ctaLabel: 'Start Free',
-      features: [
-        '4-Season palette explorer & HEX/RGB codes',
-        'Up to 15 Virtual Closet garments',
-        'Women’s or Men’s Outfit Rack',
-        'Basic Self-Analysis draping',
-      ],
-    },
-    {
-      name: 'Atelier Pro',
-      price: billingCycle === 'monthly' ? '$12' : '$9',
-      period: billingCycle === 'monthly' ? '/ month' : '/ mo, billed annually',
-      description: 'Full color studio, Virtual Try-On, and capsule planning.',
-      featured: true,
-      ctaLabel: 'Launch Atelier Pro',
-      features: [
-        'Unlimited Virtual Closet & Outfit Rack items',
-        'Custom garment & photo Virtual Try-On',
-        'Live Color Matcher & Smart Shop Scanner',
-        'Trip Capsule Planner & Style Analytics',
-      ],
-    },
-    {
-      name: 'Stylist Studio',
-      price: billingCycle === 'monthly' ? '$29' : '$22',
-      period: billingCycle === 'monthly' ? '/ month' : '/ mo, billed annually',
-      description: 'Built for personal stylists managing multiple lookbooks.',
-      featured: false,
-      ctaLabel: 'Explore Studio',
-      features: [
-        'Everything in Atelier Pro',
-        'Side-by-side 12-season comparison boards',
-        'Exportable client capsule lookbooks',
-        'Priority style guide templates',
-      ],
-    },
-  ];
 
   return (
     <div className="min-h-screen bg-[#F8F6F2] text-[#252525] dark:bg-[#18181B] dark:text-[#F5F3EF]">
@@ -165,12 +117,6 @@ export const LandingPage: React.FC = () => {
               className="transition hover:text-[#252525] dark:hover:text-white"
             >
               Virtual Studio
-            </a>
-            <a
-              href="#pricing"
-              className="transition hover:text-[#252525] dark:hover:text-white"
-            >
-              Pricing
             </a>
             <a
               href="#faq"
@@ -538,92 +484,7 @@ export const LandingPage: React.FC = () => {
         </div>
       </section>
 
-      {/* 6. Pricing Cards */}
-      <section id="pricing" className="mx-auto max-w-6xl px-4 py-16 sm:px-6">
-        <div className="flex flex-col items-center text-center">
-          <Badge variant="violet">Plans</Badge>
-          <h2 className="mt-2 font-serif text-3xl font-semibold sm:text-4xl">
-            Simple, Transparent Studio Access
-          </h2>
-
-          {/* Monthly / Annual Switch */}
-          <div className="mt-5 inline-flex items-center gap-1 rounded-2xl border border-[#DDD5C8] bg-white p-1 dark:border-[#383840] dark:bg-[#252529]">
-            <button
-              type="button"
-              onClick={() => setBillingCycle('monthly')}
-              className={`rounded-xl px-4 py-1.5 text-xs font-semibold transition ${
-                billingCycle === 'monthly'
-                  ? 'bg-[#8570B5] text-white'
-                  : 'text-[#666666] dark:text-[#A1A1AA]'
-              }`}
-            >
-              Monthly
-            </button>
-            <button
-              type="button"
-              onClick={() => setBillingCycle('annual')}
-              className={`rounded-xl px-4 py-1.5 text-xs font-semibold transition ${
-                billingCycle === 'annual'
-                  ? 'bg-[#8570B5] text-white'
-                  : 'text-[#666666] dark:text-[#A1A1AA]'
-              }`}
-            >
-              Annual (Save 25%)
-            </button>
-          </div>
-        </div>
-
-        <div className="mt-10 grid grid-cols-1 gap-6 md:grid-cols-3">
-          {pricingPlans.map((plan) => (
-            <Card
-              key={plan.name}
-              className={`flex flex-col justify-between space-y-6 ${
-                plan.featured
-                  ? 'border-2 border-[#8570B5] ring-4 ring-[#8570B5]/10'
-                  : ''
-              }`}
-            >
-              <div className="space-y-4">
-                <div className="flex items-center justify-between">
-                  <h3 className="font-serif text-2xl font-semibold">
-                    {plan.name}
-                  </h3>
-                  {plan.featured && <Badge variant="violet">Most Popular</Badge>}
-                </div>
-                <div className="flex items-baseline gap-1.5">
-                  <span className="font-serif text-4xl font-bold">
-                    {plan.price}
-                  </span>
-                  <span className="text-xs text-[#858585]">{plan.period}</span>
-                </div>
-                <p className="text-sm text-[#666666] dark:text-[#A1A1AA]">
-                  {plan.description}
-                </p>
-
-                <ul className="space-y-2.5 border-t border-[#E5DFD5] pt-4 text-sm dark:border-[#323238]">
-                  {plan.features.map((feat) => (
-                    <li key={feat} className="flex items-start gap-2">
-                      <Check className="mt-0.5 h-4 w-4 shrink-0 text-[#8570B5]" />
-                      <span>{feat}</span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-
-              <Link to="/register" className="block">
-                <Button
-                  variant={plan.featured ? 'primary' : 'outline'}
-                  fullWidth
-                >
-                  {plan.ctaLabel}
-                </Button>
-              </Link>
-            </Card>
-          ))}
-        </div>
-      </section>
-
-      {/* 7. FAQ Accordion */}
+      {/* 6. FAQ Accordion */}
       <section
         id="faq"
         className="border-t border-[#E5DFD5] bg-white py-16 dark:border-[#323238] dark:bg-[#222226]"
@@ -668,7 +529,7 @@ export const LandingPage: React.FC = () => {
         </div>
       </section>
 
-      {/* 8. Footer */}
+      {/* 7. Footer */}
       <footer className="border-t border-[#E5DFD5] bg-[#F8F6F2] py-10 dark:border-[#323238] dark:bg-[#18181B]">
         <div className="mx-auto flex max-w-6xl flex-col items-center justify-between gap-4 px-4 text-center sm:flex-row sm:px-6 sm:text-left">
           <div>

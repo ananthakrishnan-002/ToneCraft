@@ -16,12 +16,10 @@ import { AnalyticsPage } from './pages/dashboard/AnalyticsPage';
 import { ClosetSynergyPage } from './pages/dashboard/ClosetSynergyPage';
 import { ColorAnalysisPage } from './pages/dashboard/ColorAnalysisPage';
 import { GenderSuggestionsPage } from './pages/dashboard/GenderSuggestionsPage';
-import { LiveColorMatcherPage } from './pages/dashboard/LiveColorMatcherPage';
 import { OutfitGeneratorPage } from './pages/dashboard/OutfitGeneratorPage';
 import { OverviewPage } from './pages/dashboard/OverviewPage';
 import { SelfAnalysisPage } from './pages/dashboard/SelfAnalysisPage';
 import { SettingsPage } from './pages/dashboard/SettingsPage';
-import { SmartShopScannerPage } from './pages/dashboard/SmartShopScannerPage';
 import { StyleTimelinePage } from './pages/dashboard/StyleTimelinePage';
 import { StylistScannerPage } from './pages/dashboard/StylistScannerPage';
 import { TripPlannerPage } from './pages/dashboard/TripPlannerPage';
@@ -113,16 +111,8 @@ const AppRoutes: React.FC = () => {
           {/* Wardrobe, Outfits, Try-On & Shopping */}
           <Route path="virtual-closet" element={<VirtualClosetPage />} />
           <Route path="outfit-generator" element={<OutfitGeneratorPage />} />
-          <Route
-            path="live-color-matcher"
-            element={<LiveColorMatcherPage />}
-          />
           <Route path="virtual-try-on" element={<VirtualTryOnPage />} />
           <Route path="closet-synergy" element={<ClosetSynergyPage />} />
-          <Route
-            path="smart-shop-scanner"
-            element={<SmartShopScannerPage />}
-          />
 
           {/* Planning, Insights & Settings */}
           <Route path="trip-planner" element={<TripPlannerPage />} />

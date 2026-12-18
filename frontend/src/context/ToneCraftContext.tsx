@@ -1,4 +1,4 @@
-﻿import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useState } from 'react';
 import {
   DEFAULT_MEN_USER,
   DEFAULT_WOMEN_USER,
@@ -105,6 +105,7 @@ interface BackendUser {
   season: Season;
   sub_season: string;
   undertone: Undertone;
+  avatar_url?: string | null;
 }
 
 interface BackendAuthResponse {
@@ -139,6 +140,7 @@ interface BackendTrip {
   season: string;
   palette_hexes: string[];
   notes?: string | null;
+  day_outfits?: Record<string, unknown[]> | null;
   packing_list: Array<{
     id: number;
     name: string;
@@ -195,7 +197,17 @@ interface ToneCraftContextValue {
   setActiveTryOnGarment: (garment: TryOnGarment | null) => void;
 
   trips: TripPlan[];
-  addTrip: (trip: Omit<TripPlan, 'id'>) => void;
+  addTrip: (trip: Omit<TripPlan, 'id'>) => Promise<TripPlan | null>;
+  updateTrip: (
+    tripId: string,
+    updates: Partial<
+      Pick<
+        TripPlan,
+        'destination' | 'dates' | 'startDate' | 'endDate' | 'climate' | 'notes' | 'dayOutfits'
+      >
+    >
+  ) => Promise<boolean>;
+  deleteTrip: (tripId: string) => Promise<boolean>;
   toggleTripPacked: (tripId: string, itemId: string) => void;
   timeline: TimelineItem[];
   addTimelineEvent: (event: Omit<TimelineItem, 'id' | 'date'>) => void;
@@ -223,6 +235,7 @@ function mapBackendUser(apiUser: BackendUser, overrideGender?: Gender): UserProf
     season: (apiUser.season as Season) || base.season,
     subSeason: apiUser.sub_season || base.subSeason,
     undertone: (apiUser.undertone as Undertone) || base.undertone,
+    avatarUrl: apiUser.avatar_url || base.avatarUrl,
   };
 }
 
@@ -317,28 +330,36 @@ export const ToneCraftProvider: React.FC<{ children: React.ReactNode }> = ({
       );
     }
 
-    if (apiTrips.length > 0) {
-      setTrips(
-        apiTrips.map((t) => {
-          const [startPart, endPart] = t.dates.split(' to ');
-          return {
-            id: String(t.id),
-            destination: t.destination,
-            startDate: startPart || t.dates,
-            endDate: endPart || startPart || t.dates,
-            climate: t.climate,
-            activities: t.notes ? [t.notes] : ['Capsule Travel'],
-            items: t.packing_list.map((p) => ({
-              id: String(p.id),
-              name: p.name,
-              category: p.category as ClosetItem['category'],
-              colorHex: p.color_hex,
-              packed: p.packed,
-            })),
-          };
-        })
-      );
-    }
+    setTrips(
+      apiTrips.map((t) => {
+        const parts = t.dates.split(/\s+to\s+|\s+[\u2013\u2014-]\s+/);
+        const startPart = parts[0]?.trim() || t.dates;
+        const endPart = parts[1]?.trim() || startPart;
+        return {
+          id: String(t.id),
+          destination: t.destination,
+          startDate: startPart,
+          endDate: endPart,
+          dates: t.dates,
+          climate: t.climate,
+          season: (t.season as Season) || profileSeason,
+          paletteHexes: Array.isArray(t.palette_hexes) ? t.palette_hexes : [],
+          notes: t.notes || undefined,
+          dayOutfits:
+            t.day_outfits && typeof t.day_outfits === 'object'
+              ? (t.day_outfits as Record<string, unknown[]>)
+              : {},
+          activities: t.notes ? [t.notes] : ['Capsule Travel'],
+          items: t.packing_list.map((p) => ({
+            id: String(p.id),
+            name: p.name,
+            category: p.category as ClosetItem['category'],
+            colorHex: p.color_hex,
+            packed: p.packed,
+          })),
+        };
+      })
+    );
 
     if (apiTimeline.length > 0) {
       setTimeline(
@@ -504,16 +525,25 @@ export const ToneCraftProvider: React.FC<{ children: React.ReactNode }> = ({
     setUser((prev) => ({ ...prev, ...updates }));
 
     if (getToken()) {
+      const payload: Record<string, unknown> = {};
+      if (updates.name !== undefined) payload.name = updates.name;
+      if (updates.gender !== undefined) payload.gender = updates.gender;
+      if (updates.season !== undefined) payload.season = updates.season;
+      if (updates.subSeason !== undefined) payload.sub_season = updates.subSeason;
+      if (updates.undertone !== undefined) payload.undertone = updates.undertone;
+      if (updates.avatarUrl !== undefined) payload.avatar_url = updates.avatarUrl;
+
       apiRequest('/api/auth/me', {
         method: 'PATCH',
-        body: JSON.stringify({
-          name: updates.name,
-          gender: updates.gender,
-          season: updates.season,
-          sub_season: updates.subSeason,
-          undertone: updates.undertone,
-        }),
-      }).catch(() => {});
+        body: JSON.stringify(payload),
+      }).catch((err) => {
+        showToast(
+          err instanceof Error
+            ? err.message
+            : 'Could not save profile changes to the server.',
+          'info'
+        );
+      });
     }
 
     showToast('Profile preferences updated');
@@ -713,62 +743,170 @@ export const ToneCraftProvider: React.FC<{ children: React.ReactNode }> = ({
     showToast(`Saved "${outfit.name}" to your lookbook`);
   };
 
-  const addTrip = (trip: Omit<TripPlan, 'id'>) => {
-    const tempId = `trip-${Date.now()}`;
-    const created: TripPlan = {
-      ...trip,
-      id: tempId,
-    };
-    setTrips((prev) => [created, ...prev]);
+  const addTrip = async (trip: Omit<TripPlan, 'id'>): Promise<TripPlan | null> => {
+    const safeItems = Array.isArray(trip.items) ? trip.items : [];
+    const safeActivities =
+      Array.isArray(trip.activities) && trip.activities.length > 0
+        ? trip.activities
+        : [trip.notes || 'Capsule Travel'];
+    const formattedDates = trip.dates || `${trip.startDate} to ${trip.endDate}`;
 
     if (getToken()) {
-      apiRequest<BackendTrip>('/api/trips', {
-        method: 'POST',
-        body: JSON.stringify({
-          destination: trip.destination,
-          dates: `${trip.startDate} to ${trip.endDate}`,
-          climate: trip.climate,
-          season: user.season,
-          palette_hexes: trip.items.slice(0, 4).map((i) => i.colorHex),
-          notes: trip.activities.join(', '),
-          packing_list: trip.items.map((i) => ({
-            name: i.name,
-            category: i.category,
-            color_hex: i.colorHex,
-            packed: i.packed,
+      try {
+        const saved = await apiRequest<BackendTrip>('/api/trips', {
+          method: 'POST',
+          body: JSON.stringify({
+            destination: trip.destination,
+            dates: formattedDates,
+            climate: trip.climate,
+            season: trip.season || user.season,
+            palette_hexes:
+              trip.paletteHexes && trip.paletteHexes.length > 0
+                ? trip.paletteHexes
+                : safeItems.slice(0, 4).map((i) => i.colorHex),
+            notes: trip.notes ?? safeActivities.join(', '),
+            day_outfits: trip.dayOutfits || {},
+            packing_list: safeItems.map((i) => ({
+              name: i.name,
+              category: i.category,
+              color_hex: i.colorHex,
+              packed: i.packed,
+            })),
+          }),
+        });
+
+        const mapped: TripPlan = {
+          id: String(saved.id),
+          destination: saved.destination,
+          startDate: trip.startDate,
+          endDate: trip.endDate,
+          dates: saved.dates,
+          climate: saved.climate,
+          season: (saved.season as Season) || user.season,
+          paletteHexes: Array.isArray(saved.palette_hexes) ? saved.palette_hexes : [],
+          notes: saved.notes || undefined,
+          dayOutfits:
+            saved.day_outfits && typeof saved.day_outfits === 'object'
+              ? (saved.day_outfits as Record<string, unknown[]>)
+              : {},
+          activities: saved.notes ? [saved.notes] : safeActivities,
+          items: saved.packing_list.map((p) => ({
+            id: String(p.id),
+            name: p.name,
+            category: p.category as ClosetItem['category'],
+            colorHex: p.color_hex,
+            packed: p.packed,
           })),
-        }),
-      })
-        .then((saved) => {
-          setTrips((prev) =>
-            prev.map((t) =>
-              t.id === tempId
-                ? {
-                    ...t,
-                    id: String(saved.id),
-                    items: saved.packing_list.map((p) => ({
-                      id: String(p.id),
-                      name: p.name,
-                      category: p.category as ClosetItem['category'],
-                      colorHex: p.color_hex,
-                      packed: p.packed,
-                    })),
-                  }
-                : t
-            )
-          );
-        })
-        .catch(() => {});
+        };
+
+        setTrips((prev) => [mapped, ...prev]);
+        addTimelineEvent({
+          type: 'trip',
+          title: `Planned Capsule for ${mapped.destination}`,
+          description: `${mapped.items.length} coordinated pieces packed for ${mapped.climate}.`,
+          badge: 'Trip Plan',
+          accentHex: '#8570B5',
+        });
+        showToast(`Saved trip plan for ${mapped.destination}`);
+        return mapped;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Failed to save trip to database.';
+        showToast(message, 'error');
+        return null;
+      }
     }
 
+    const created: TripPlan = {
+      ...trip,
+      dates: formattedDates,
+      items: safeItems,
+      activities: safeActivities,
+      id: `trip-${Date.now()}`,
+    };
+    setTrips((prev) => [created, ...prev]);
     addTimelineEvent({
       type: 'trip',
       title: `Planned Capsule for ${trip.destination}`,
-      description: `${trip.items.length} coordinated pieces packed for ${trip.climate}.`,
+      description: `${safeItems.length} coordinated pieces packed for ${trip.climate}.`,
       badge: 'Trip Plan',
       accentHex: '#8570B5',
     });
-    showToast(`Created trip plan for ${trip.destination}`);
+    showToast(`Created trip plan for ${trip.destination} (demo mode ? sign in to save permanently)`, 'info');
+    return created;
+  };
+
+  const updateTrip = async (
+    tripId: string,
+    updates: Partial<
+      Pick<
+        TripPlan,
+        'destination' | 'dates' | 'startDate' | 'endDate' | 'climate' | 'notes' | 'dayOutfits'
+      >
+    >
+  ): Promise<boolean> => {
+    // Optimistically update context so rapid edits never revert newer state
+    let previousTrip: TripPlan | undefined;
+    setTrips((prev) =>
+      prev.map((t) => {
+        if (t.id !== tripId) return t;
+        previousTrip = t;
+        return { ...t, ...updates };
+      })
+    );
+
+    const token = getToken();
+    const isBackendId = /^\d+$/.test(tripId);
+
+    if (token && isBackendId) {
+      const payload: Record<string, unknown> = {};
+      if (updates.destination !== undefined) payload.destination = updates.destination;
+      if (updates.dates !== undefined) payload.dates = updates.dates;
+      if (updates.climate !== undefined) payload.climate = updates.climate;
+      if (updates.notes !== undefined) payload.notes = updates.notes;
+      if (updates.dayOutfits !== undefined) payload.day_outfits = updates.dayOutfits;
+
+      try {
+        await apiRequest(`/api/trips/${tripId}`, {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        });
+      } catch (err) {
+        if (previousTrip) {
+          setTrips((prev) => prev.map((t) => (t.id === tripId ? previousTrip! : t)));
+        }
+        const message = err instanceof Error ? err.message : 'Failed to save trip update.';
+        showToast(message, 'error');
+        return false;
+      }
+    }
+
+    return true;
+  };
+
+  const deleteTrip = async (tripId: string): Promise<boolean> => {
+    const token = getToken();
+    const isBackendId = /^\d+$/.test(tripId);
+
+    if (token && isBackendId) {
+      try {
+        await apiRequest(`/api/trips/${tripId}`, {
+          method: 'DELETE',
+        });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Failed to delete trip.';
+        showToast(message, 'error');
+        return false;
+      }
+    }
+
+    try {
+      localStorage.removeItem(`tonecraft_trip_dates_${tripId}`);
+      localStorage.removeItem(`tonecraft_trip_days_${tripId}`);
+    } catch {}
+
+    setTrips((prev) => prev.filter((t) => t.id !== tripId));
+    showToast('Trip permanently deleted.', 'info');
+    return true;
   };
 
   const toggleTripPacked = (tripId: string, itemId: string) => {
@@ -823,6 +961,8 @@ export const ToneCraftProvider: React.FC<{ children: React.ReactNode }> = ({
         setActiveTryOnGarment,
         trips,
         addTrip,
+        updateTrip,
+        deleteTrip,
         toggleTripPacked,
         timeline,
         addTimelineEvent,

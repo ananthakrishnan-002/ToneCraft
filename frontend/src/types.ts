@@ -119,7 +119,12 @@ export interface TripPlan {
   destination: string;
   startDate: string;
   endDate: string;
+  dates?: string;
   climate: string;
+  season?: Season;
+  paletteHexes?: string[];
+  notes?: string;
+  dayOutfits?: Record<string, unknown[]>;
   activities: string[];
   items: TripPackingItem[];
 }

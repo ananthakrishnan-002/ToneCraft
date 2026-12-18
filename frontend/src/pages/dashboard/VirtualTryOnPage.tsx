@@ -1,6 +1,11 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { TryOnGeneratingOverlay } from "../../components/TryOnGeneratingOverlay";
 import { SmartImageFitter } from "../../components/SmartImageFitter";
-﻿import React, { useEffect, useRef, useState } from "react";
+import { useToneCraft } from "../../context/ToneCraftContext";
+import { ClothingCategory } from "../../types";
+
+const viteEnv = (import.meta as { env?: Record<string, string> }).env;
+const API_BASE_URL = (viteEnv?.VITE_API_URL || "http://127.0.0.1:8000").replace(/\/+$/, "");
 
 interface TryOnMetrics {
   ssim: number;
@@ -15,82 +20,144 @@ interface TryOnResponse {
   metrics: TryOnMetrics;
 }
 
-interface PresetGarment {
-  id: string;
-  name: string;
-  category: "upper_body" | "lower_body" | "dresses";
-  color: string;
-  accent: string;
+type TryOnCategory = "upper_body" | "lower_body" | "dresses";
+
+const ALLOWED_IMAGE_TYPES = new Set([
+  "image/jpeg",
+  "image/jpg",
+  "image/png",
+  "image/webp",
+]);
+
+function mapClothingCategoryToTryOn(category: ClothingCategory): TryOnCategory | null {
+  switch (category) {
+    case "Tops":
+    case "Outerwear":
+      return "upper_body";
+    case "Bottoms":
+      return "lower_body";
+    case "Dresses":
+      return "dresses";
+    case "Shoes":
+    case "Accessories":
+    default:
+      return null;
+  }
 }
 
-const PRESET_GARMENTS: PresetGarment[] = [
-  { id: "navy-blazer", name: "Navy Tailored Blazer", category: "upper_body", color: "#1e3a5f", accent: "#0f233c" },
-  { id: "olive-jacket", name: "Olive Utility Jacket", category: "upper_body", color: "#4b5d3a", accent: "#2f3c24" },
-  { id: "charcoal-tee", name: "Charcoal Crewneck Tee", category: "upper_body", color: "#2d3138", accent: "#181a1f" },
-  { id: "burgundy-shirt", name: "Burgundy Casual Shirt", category: "upper_body", color: "#6e2639", accent: "#471522" },
-  { id: "denim-jacket", name: "Classic Indigo Denim", category: "upper_body", color: "#355c8c", accent: "#203a5c" },
-  { id: "emerald-kurta", name: "Emerald Tunic / Dress", category: "dresses", color: "#1d6352", accent: "#113d32" },
-];
+function inferCategoryFromName(name: string): TryOnCategory {
+  if (/\b(dress|kurta|gown|jumpsuit|saree|tunic|anarkali)\b/i.test(name)) {
+    return "dresses";
+  }
+  if (/\b(trouser|pant|jean|skirt|short|chino|jogger|legging)\b/i.test(name)) {
+    return "lower_body";
+  }
+  return "upper_body";
+}
 
-function createGarmentFile(preset: PresetGarment): Promise<File> {
-  return new Promise((resolve) => {
-    const canvas = document.createElement("canvas");
-    canvas.width = 512;
-    canvas.height = 640;
-    const ctx = canvas.getContext("2d")!;
+function makeSafeFilename(name: string, ext: string): string {
+  const slug = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 40);
+  return `${slug || "rack_garment"}.${ext}`;
+}
 
-    // Clean white studio background for CatVTON padding
-    ctx.fillStyle = "#ffffff";
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-    // Garment silhouette
-    ctx.fillStyle = preset.color;
-    ctx.strokeStyle = preset.accent;
-    ctx.lineWidth = 4;
-
-    ctx.beginPath();
-    ctx.moveTo(175, 70);
-    ctx.lineTo(220, 95);
-    ctx.lineTo(292, 95);
-    ctx.lineTo(337, 70);
-    ctx.lineTo(445, 130);
-    ctx.lineTo(475, 340);
-    ctx.lineTo(410, 355);
-    ctx.lineTo(385, 200);
-    ctx.lineTo(385, preset.category === "dresses" ? 575 : 510);
-    ctx.lineTo(127, preset.category === "dresses" ? 575 : 510);
-    ctx.lineTo(127, 200);
-    ctx.lineTo(102, 355);
-    ctx.lineTo(37, 340);
-    ctx.lineTo(67, 130);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-
-    // Collar / placket detail
-    ctx.beginPath();
-    ctx.moveTo(256, 95);
-    ctx.lineTo(256, preset.category === "dresses" ? 560 : 495);
-    ctx.stroke();
-
-    canvas.toBlob((blob) => {
-      resolve(new File([blob!], `${preset.id}.png`, { type: "image/png" }));
-    }, "image/png");
+function fileToDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as string);
+    reader.onerror = () => reject(new Error("Could not read garment preview."));
+    reader.readAsDataURL(file);
   });
 }
 
+async function imageUrlToFile(src: string, itemName: string): Promise<File> {
+  let res: Response;
+  try {
+    res = await fetch(src);
+  } catch {
+    throw new Error(
+      "This rack photo could not be read directly (the image host may block browser CORS). Download it and use + Upload Garment Photo."
+    );
+  }
+
+  if (!res.ok) {
+    throw new Error(`Could not load garment photo (HTTP ${res.status}).`);
+  }
+
+  const blob = await res.blob();
+  if (!blob.size) {
+    throw new Error("Selected garment image is empty.");
+  }
+
+  if (ALLOWED_IMAGE_TYPES.has(blob.type)) {
+    const normalizedType = blob.type === "image/jpg" ? "image/jpeg" : blob.type;
+    const ext =
+      normalizedType === "image/png"
+        ? "png"
+        : normalizedType === "image/webp"
+        ? "webp"
+        : "jpg";
+    return new File([blob], makeSafeFilename(itemName, ext), { type: normalizedType });
+  }
+
+  // Fallback: re-encode unusual MIME types (e.g., AVIF) to PNG via canvas
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("Could not decode the selected garment image."));
+      el.src = objectUrl;
+    });
+    const canvas = document.createElement("canvas");
+    canvas.width = img.naturalWidth || img.width;
+    canvas.height = img.naturalHeight || img.height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("Canvas context is unavailable.");
+    ctx.drawImage(img, 0, 0);
+
+    const pngBlob = await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob(
+        (b) => (b ? resolve(b) : reject(new Error("Image encoding failed."))),
+        "image/png"
+      );
+    });
+    return new File([pngBlob], makeSafeFilename(itemName, "png"), { type: "image/png" });
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
 export function VirtualTryOnPage() {
+  const {
+    user,
+    activeRack,
+    closetItems,
+    activeTryOnGarment,
+    setActiveTryOnGarment,
+    showToast,
+  } = useToneCraft();
+
+  const isMen = user.gender === "men";
+  const rackTitle = isMen ? "My Menswear Rack" : "My Outfit Rack";
+
   // Person input state (supports BOTH file upload and webcam capture)
   const [inputMode, setInputMode] = useState<"upload" | "webcam">("upload");
   const [personFile, setPersonFile] = useState<File | null>(null);
   const [personPreview, setPersonPreview] = useState<string | null>(null);
   const [cameraActive, setCameraActive] = useState(false);
 
-  // Garment input state
+  // Garment input state (real image upload or selected from My Rack)
   const [garmentFile, setGarmentFile] = useState<File | null>(null);
   const [garmentPreview, setGarmentPreview] = useState<string | null>(null);
-  const [selectedPresetId, setSelectedPresetId] = useState<string>(PRESET_GARMENTS[0].id);
-  const [category, setCategory] = useState<"upper_body" | "lower_body" | "dresses">("upper_body");
+  const [selectedRackId, setSelectedRackId] = useState<string | null>(null);
+  const [selectedGarmentName, setSelectedGarmentName] = useState<string | null>(null);
+  const [loadingRackId, setLoadingRackId] = useState<string | null>(null);
+  const [rackOnlyPicked, setRackOnlyPicked] = useState(false);
+  const [category, setCategory] = useState<TryOnCategory>("upper_body");
 
   // Output & evaluation state
   const [loading, setLoading] = useState(false);
@@ -103,11 +170,28 @@ export function VirtualTryOnPage() {
   const streamRef = useRef<MediaStream | null>(null);
   const personInputRef = useRef<HTMLInputElement | null>(null);
   const garmentInputRef = useRef<HTMLInputElement | null>(null);
+  const loadSeqRef = useRef(0);
+  const lastHandoffRef = useRef<string | null>(null);
 
-  // Initialize default preset garment
-  useEffect(() => {
-    handleSelectPreset(PRESET_GARMENTS[0]);
-  }, []);
+  // Apply the same menswear rule as OutfitRack.tsx
+  const genderFilteredRack = useMemo(() => {
+    const base = !isMen
+      ? activeRack
+      : activeRack.filter(
+          (item) =>
+            item.category !== "Dresses" && !/dress|blouse|skirt/i.test(item.name)
+        );
+    // Keep picked items first without mutating context state
+    return [...base].sort((a, b) => Number(b.picked) - Number(a.picked));
+  }, [activeRack, isMen]);
+
+  const visibleRackItems = useMemo(
+    () =>
+      rackOnlyPicked
+        ? genderFilteredRack.filter((item) => item.picked)
+        : genderFilteredRack,
+    [genderFilteredRack, rackOnlyPicked]
+  );
 
   // Stop camera cleanly when switching tabs or leaving page
   const stopCamera = () => {
@@ -130,7 +214,123 @@ export function VirtualTryOnPage() {
     setInputMode(mode);
   };
 
-  // Option A: Handle local image file upload (JPG / PNG / WebP)
+  const loadGarmentFromUrl = useCallback(
+    async ({
+      name,
+      imageUrl,
+      tryOnCategory,
+      rackId,
+      fromHandoff = false,
+    }: {
+      name: string;
+      imageUrl: string;
+      tryOnCategory: TryOnCategory;
+      rackId: string | null;
+      fromHandoff?: boolean;
+    }) => {
+      const seq = ++loadSeqRef.current;
+      setLoadingRackId(rackId ?? "__handoff__");
+      setError(null);
+      setResultData(null);
+
+      try {
+        const file = await imageUrlToFile(imageUrl, name);
+        const preview = await fileToDataUrl(file);
+        if (seq !== loadSeqRef.current) return;
+
+        setGarmentFile(file);
+        setGarmentPreview(preview);
+        setCategory(tryOnCategory);
+        setSelectedRackId(rackId);
+        setSelectedGarmentName(name);
+
+        if (!fromHandoff) {
+          showToast(`Selected "${name}" from ${rackTitle}`);
+        }
+      } catch (err) {
+        if (seq !== loadSeqRef.current) return;
+        const message =
+          err instanceof Error
+            ? err.message
+            : "Could not load the selected garment photo.";
+        setError(message);
+      } finally {
+        if (seq === loadSeqRef.current) {
+          setLoadingRackId(null);
+        }
+      }
+    },
+    [rackTitle, showToast]
+  );
+
+  // Receive garments sent via "Wear" (OutfitRack) or "Try On" (VirtualClosetPage)
+  useEffect(() => {
+    if (!activeTryOnGarment?.imageUrl) return;
+    const handoffKey = `${activeTryOnGarment.name}::${activeTryOnGarment.imageUrl}`;
+    if (lastHandoffRef.current === handoffKey) return;
+    lastHandoffRef.current = handoffKey;
+
+    const matchedRack = genderFilteredRack.find(
+      (item) =>
+        item.imageUrl === activeTryOnGarment.imageUrl &&
+        item.name === activeTryOnGarment.name
+    );
+    const matchedCloset = matchedRack
+      ? undefined
+      : closetItems.find(
+          (item) =>
+            item.imageUrl === activeTryOnGarment.imageUrl &&
+            item.name === activeTryOnGarment.name
+        );
+
+    const sourceCategory = matchedRack?.category ?? matchedCloset?.category;
+    const mappedCategory = sourceCategory
+      ? mapClothingCategoryToTryOn(sourceCategory)
+      : inferCategoryFromName(activeTryOnGarment.name);
+
+    if (!mappedCategory) {
+      setError(
+        `"${activeTryOnGarment.name}" is in ${sourceCategory}, which CatVTON does not support. Choose a Top, Outerwear, Bottom, or Dress/Kurta.`
+      );
+      setActiveTryOnGarment(null);
+      return;
+    }
+
+    void loadGarmentFromUrl({
+      name: activeTryOnGarment.name,
+      imageUrl: activeTryOnGarment.imageUrl,
+      tryOnCategory: mappedCategory,
+      rackId: matchedRack?.id ?? null,
+      fromHandoff: true,
+    });
+
+    setActiveTryOnGarment(null);
+  }, [
+    activeTryOnGarment,
+    closetItems,
+    genderFilteredRack,
+    loadGarmentFromUrl,
+    setActiveTryOnGarment,
+  ]);
+
+  const handleSelectRackItem = (item: (typeof genderFilteredRack)[number]) => {
+    const mapped = mapClothingCategoryToTryOn(item.category);
+    if (!mapped) {
+      setError(
+        `Virtual Try-On supports Tops, Outerwear, Bottoms, and Dresses/Kurtas. "${item.name}" (${item.category}) isn't supported yet.`
+      );
+      return;
+    }
+
+    void loadGarmentFromUrl({
+      name: item.name,
+      imageUrl: item.imageUrl,
+      tryOnCategory: mapped,
+      rackId: item.id,
+    });
+  };
+
+  // Option A: Handle local person image file upload (JPG / PNG / WebP)
   const handlePersonFileUpload = (file: File | undefined) => {
     if (!file) return;
     if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
@@ -165,7 +365,9 @@ export function VirtualTryOnPage() {
         }
       }, 50);
     } catch {
-      setError("Unable to access webcam. Check browser camera permissions or switch to Upload Image.");
+      setError(
+        "Unable to access webcam. Check browser camera permissions or switch to Upload Image."
+      );
     }
   };
 
@@ -195,11 +397,19 @@ export function VirtualTryOnPage() {
     }, "image/png");
   };
 
-  // Garment preset selection
-  const handleSelectPreset = async (preset: PresetGarment) => {
-    setSelectedPresetId(preset.id);
-    setCategory(preset.category);
-    const file = await createGarmentFile(preset);
+  // Custom garment file upload (JPG / PNG / WebP)
+  const handleGarmentFileUpload = (file: File | undefined) => {
+    if (!file) return;
+    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+      setError("Please select a valid JPEG, PNG, or WebP garment photo.");
+      return;
+    }
+    loadSeqRef.current += 1;
+    setLoadingRackId(null);
+    setSelectedRackId(null);
+    setSelectedGarmentName(null);
+    setError(null);
+    setResultData(null);
     setGarmentFile(file);
 
     const reader = new FileReader();
@@ -207,21 +417,25 @@ export function VirtualTryOnPage() {
     reader.readAsDataURL(file);
   };
 
-  // Custom garment file upload
-  const handleGarmentFileUpload = (file: File | undefined) => {
-    if (!file) return;
-    setSelectedPresetId("custom");
-    setGarmentFile(file);
-
-    const reader = new FileReader();
-    reader.onload = () => setGarmentPreview(reader.result as string);
-    reader.readAsDataURL(file);
+  const clearGarment = () => {
+    loadSeqRef.current += 1;
+    setLoadingRackId(null);
+    setGarmentFile(null);
+    setGarmentPreview(null);
+    setSelectedRackId(null);
+    setSelectedGarmentName(null);
+    setResultData(null);
+    if (garmentInputRef.current) {
+      garmentInputRef.current.value = "";
+    }
   };
 
   // Call FastAPI /api/tryon/generate
   const handleRunTryOn = async () => {
     if (!personFile || !garmentFile) {
-      setError("Please provide both your photo and an outfit before running Virtual Try-On.");
+      setError(
+        "Please provide both your photo and an outfit before running Virtual Try-On."
+      );
       return;
     }
 
@@ -234,13 +448,14 @@ export function VirtualTryOnPage() {
       formData.append("garment_image", garmentFile);
       formData.append("category", category);
 
-      const token = localStorage.getItem("token") || localStorage.getItem("access_token");
+      const token =
+        localStorage.getItem('tonecraft_access_token');
       const headers: Record<string, string> = {};
       if (token) {
         headers["Authorization"] = `Bearer ${token}`;
       }
 
-      const response = await fetch("http://127.0.0.1:8000/api/tryon/generate", {
+      const response = await fetch(`${API_BASE_URL}/api/tryon/generate`, {
         method: "POST",
         headers,
         body: formData,
@@ -254,20 +469,24 @@ export function VirtualTryOnPage() {
       const data: TryOnResponse = await response.json();
       setResultData(data);
       setSliderPos(50);
-    } catch (err: any) {
-      setError(err.message || "Virtual Try-On request failed. Check that FastAPI is running on port 8000.");
+    } catch (err) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : "Virtual Try-On request failed. Check that FastAPI is running on port 8000.";
+      setError(message);
     } finally {
       setLoading(false);
     }
   };
 
   return (
-    <div className="max-w-6xl mx-auto p-6 space-y-6">
+    <div className="max-w-6xl mx-auto p-4 sm:p-6 space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-slate-200 pb-4">
         <div>
           <h1 className="text-2xl font-bold text-slate-900">AI Virtual Try-On Studio</h1>
           <p className="text-sm text-slate-500">
-            Upload a portrait or capture via webcam, choose a garment, and synthesize a realistic fit.
+            Upload a portrait or capture via webcam, pick an outfit from {rackTitle} or upload one, and synthesize a realistic fit.
           </p>
         </div>
         {resultData && (
@@ -287,7 +506,7 @@ export function VirtualTryOnPage() {
         {/* STEP 1: PERSON PHOTO (UPLOAD OR WEBCAM) */}
         <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm flex flex-col justify-between space-y-4">
           <div className="space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <h2 className="font-semibold text-slate-800">1. Your Photo</h2>
               <div className="inline-flex rounded-lg bg-slate-100 p-1 text-xs font-medium">
                 <button
@@ -363,7 +582,10 @@ export function VirtualTryOnPage() {
                   type="file"
                   accept="image/jpeg,image/png,image/webp"
                   className="hidden"
-                  onChange={(e) => handlePersonFileUpload(e.target.files?.[0])}
+                  onChange={(e) => {
+                    handlePersonFileUpload(e.target.files?.[0]);
+                    e.target.value = "";
+                  }}
                 />
               </div>
             ) : (
@@ -413,45 +635,93 @@ export function VirtualTryOnPage() {
           </div>
         </div>
 
-        {/* STEP 2: GARMENT SELECTION OR UPLOAD */}
+        {/* STEP 2: GARMENT UPLOAD OR PICK FROM RACK */}
         <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm flex flex-col justify-between space-y-4">
           <div className="space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <h2 className="font-semibold text-slate-800">2. Select Outfit</h2>
-              <button
-                type="button"
-                onClick={() => garmentInputRef.current?.click()}
-                className="text-xs font-medium text-indigo-600 hover:text-indigo-800"
-              >
-                + Upload Garment Photo
-              </button>
+              <div className="flex items-center gap-2">
+                {garmentPreview && (
+                  <button
+                    type="button"
+                    onClick={clearGarment}
+                    className="text-xs font-medium text-rose-600 hover:text-rose-800"
+                  >
+                    Remove
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => garmentInputRef.current?.click()}
+                  className="text-xs font-medium text-indigo-600 hover:text-indigo-800"
+                >
+                  + Upload Garment Photo
+                </button>
+              </div>
               <input
                 ref={garmentInputRef}
                 type="file"
                 accept="image/jpeg,image/png,image/webp"
                 className="hidden"
-                onChange={(e) => handleGarmentFileUpload(e.target.files?.[0])}
+                onChange={(e) => {
+                  handleGarmentFileUpload(e.target.files?.[0]);
+                  e.target.value = "";
+                }}
               />
             </div>
 
-            <div className="relative aspect-[3/4] max-h-60 w-full rounded-lg border border-slate-200 bg-white flex items-center justify-center overflow-hidden">
-              {garmentPreview ? (
+            <div
+              onClick={() => garmentInputRef.current?.click()}
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => {
+                e.preventDefault();
+                handleGarmentFileUpload(e.dataTransfer.files?.[0]);
+              }}
+              className="relative aspect-[3/4] max-h-64 w-full rounded-lg border-2 border-dashed border-slate-300 hover:border-indigo-400 bg-slate-50 flex flex-col items-center justify-center cursor-pointer overflow-hidden transition"
+            >
+              {loadingRackId ? (
+                <div className="text-center p-4 space-y-1">
+                  <p className="text-xs font-medium text-indigo-700">
+                    Loading garment photo...
+                  </p>
+                </div>
+              ) : garmentPreview ? (
                 <>
                   <img
                     src={garmentPreview}
-                    alt="Selected garment"
-                    className="max-h-full max-w-full object-contain p-2"
+                    alt={selectedGarmentName || "Selected garment"}
+                    className="w-full h-full object-contain bg-white p-2"
                   />
-                  <button
-                    type="button"
-                    onClick={() => setAdjustTarget("garment")}
-                    className="absolute bottom-2 right-2 bg-indigo-600/90 hover:bg-indigo-700 text-white text-xs px-2.5 py-1 rounded-md shadow"
-                  >
-                    Fit / White BG
-                  </button>
+                  {selectedGarmentName && (
+                    <span className="absolute top-2 left-2 max-w-[75%] truncate rounded-md bg-slate-900/75 px-2 py-0.5 text-[11px] font-medium text-white">
+                      {selectedRackId ? `Rack: ${selectedGarmentName}` : selectedGarmentName}
+                    </span>
+                  )}
+                  <div className="absolute bottom-2 right-2 flex gap-1.5">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setAdjustTarget("garment");
+                      }}
+                      className="bg-indigo-600/90 hover:bg-indigo-700 text-white text-xs px-2.5 py-1 rounded-md shadow"
+                    >
+                      Fit / White BG
+                    </button>
+                    <span className="bg-black/70 text-white text-xs px-2.5 py-1 rounded-md">
+                      Change Photo
+                    </span>
+                  </div>
                 </>
               ) : (
-                <span className="text-xs text-slate-400">No garment selected</span>
+                <div className="text-center p-4 space-y-1">
+                  <p className="text-sm font-medium text-slate-700">
+                    Click or drag a garment photo here
+                  </p>
+                  <p className="text-xs text-slate-400">
+                    Or pick an outfit from {rackTitle} below
+                  </p>
+                </div>
               )}
             </div>
 
@@ -461,8 +731,8 @@ export function VirtualTryOnPage() {
               </label>
               <select
                 value={category}
-                onChange={(e) => setCategory(e.target.value as any)}
-                className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs text-slate-800"
+                onChange={(e) => setCategory(e.target.value as TryOnCategory)}
+                className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs text-slate-800"
               >
                 <option value="upper_body">Upper Body (Shirt / Jacket / Top)</option>
                 <option value="lower_body">Lower Body (Trousers / Skirt)</option>
@@ -470,31 +740,94 @@ export function VirtualTryOnPage() {
               </select>
             </div>
 
-            <div className="grid grid-cols-2 gap-1.5 pt-1">
-              {PRESET_GARMENTS.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => handleSelectPreset(item)}
-                  className={`flex items-center gap-2 p-2 rounded-lg border text-left text-xs transition ${
-                    selectedPresetId === item.id
-                      ? "border-indigo-600 bg-indigo-50/60 font-semibold text-slate-900"
-                      : "border-slate-200 hover:border-slate-300 text-slate-700"
-                  }`}
-                >
-                  <span
-                    className="w-3.5 h-3.5 rounded-full shrink-0 border border-black/10"
-                    style={{ backgroundColor: item.color }}
-                  />
-                  <span className="truncate">{item.name}</span>
-                </button>
-              ))}
+            {/* PICK FROM MY RACK */}
+            <div className="space-y-2 border-t border-slate-100 pt-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-700">
+                  From {rackTitle} ({genderFilteredRack.length})
+                </span>
+                {genderFilteredRack.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setRackOnlyPicked((prev) => !prev)}
+                    className={`rounded-full border px-2 py-0.5 text-[11px] font-medium transition ${
+                      rackOnlyPicked
+                        ? "border-indigo-500 bg-indigo-50 text-indigo-700"
+                        : "border-slate-200 bg-slate-50 text-slate-600 hover:border-slate-300"
+                    }`}
+                  >
+                    {rackOnlyPicked ? "Picked only" : "Show all"}
+                  </button>
+                )}
+              </div>
+
+              {visibleRackItems.length === 0 ? (
+                <p className="rounded-lg border border-dashed border-slate-200 bg-slate-50 px-3 py-2.5 text-center text-[11px] text-slate-500">
+                  {rackOnlyPicked
+                    ? "No items are marked Picked on your rack right now."
+                    : `Your ${rackTitle} is empty. Add outfits inside Virtual Closet to pick them here.`}
+                </p>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-2 gap-2 max-h-56 overflow-y-auto pr-1">
+                  {visibleRackItems.map((item) => {
+                    const supported = Boolean(mapClothingCategoryToTryOn(item.category));
+                    const isSelected = selectedRackId === item.id;
+                    const isLoadingThis = loadingRackId === item.id;
+
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        disabled={!supported || isLoadingThis}
+                        onClick={() => handleSelectRackItem(item)}
+                        title={
+                          supported
+                            ? `Use ${item.name} in Virtual Try-On`
+                            : `${item.category} is not supported by CatVTON`
+                        }
+                        className={`flex items-center gap-2 rounded-lg border p-1.5 text-left transition ${
+                          isSelected
+                            ? "border-indigo-600 bg-indigo-50/70 ring-1 ring-indigo-500/30"
+                            : supported
+                            ? "border-slate-200 bg-white hover:border-indigo-300 hover:bg-slate-50"
+                            : "border-slate-200 bg-slate-50 opacity-55 cursor-not-allowed"
+                        }`}
+                      >
+                        <img
+                          src={item.imageUrl}
+                          alt={item.name}
+                          className="h-11 w-10 shrink-0 rounded-md object-cover bg-slate-100"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-[11px] font-semibold text-slate-800">
+                            {isLoadingThis ? "Loading..." : item.name}
+                          </p>
+                          <div className="mt-0.5 flex items-center gap-1 text-[10px] text-slate-500">
+                            <span
+                              className="h-2.5 w-2.5 shrink-0 rounded-full border border-black/10"
+                              style={{ backgroundColor: item.colorHex }}
+                            />
+                            <span className="truncate">
+                              {supported ? item.category : "Not supported"}
+                            </span>
+                          </div>
+                          {item.picked && supported && (
+                            <span className="mt-0.5 inline-block rounded bg-indigo-100 px-1 py-0 text-[9px] font-semibold text-indigo-700">
+                              Picked
+                            </span>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           </div>
 
           <button
             type="button"
-            disabled={loading || !personFile || !garmentFile}
+            disabled={loading || Boolean(loadingRackId) || !personFile || !garmentFile}
             onClick={handleRunTryOn}
             className="w-full py-2.5 px-4 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-300 text-white text-sm font-semibold transition shadow-sm"
           >
@@ -596,7 +929,7 @@ export function VirtualTryOnPage() {
           <div className="bg-white rounded-2xl p-5 max-w-sm w-full shadow-xl space-y-3">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-bold text-slate-900">
-                Adjust & Fit {adjustTarget === "person" ? "Portrait" : "Garment"} (768×1024)
+                Adjust &amp; Fit {adjustTarget === "person" ? "Portrait" : "Garment"} (768×1024)
               </h3>
               <button
                 type="button"
@@ -619,7 +952,6 @@ export function VirtualTryOnPage() {
                   setPersonFile(fittedFile);
                   setPersonPreview(previewUrl);
                 } else {
-                  setSelectedPresetId("custom");
                   setGarmentFile(fittedFile);
                   setGarmentPreview(previewUrl);
                 }
@@ -634,4 +966,3 @@ export function VirtualTryOnPage() {
 }
 
 export default VirtualTryOnPage;
-

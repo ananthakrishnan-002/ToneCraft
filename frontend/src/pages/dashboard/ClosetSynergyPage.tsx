@@ -1,15 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  ArrowRight,
   CheckCircle2,
   Compass,
   Layers,
   Plus,
   Shirt,
-  ShoppingBag,
   Sparkles,
 } from 'lucide-react';
-import { Link, useNavigate } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
 import { Badge, Button, Card } from '../../components/ui';
 import { useToneCraft } from '../../context/ToneCraftContext';
 import { SEASON_PROFILES } from '../../data/demoData';
@@ -550,18 +548,6 @@ export const ClosetSynergyPage: React.FC = () => {
             )}
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E5DFD5] pt-3 dark:border-[#323238]">
-            <span className="text-xs text-[#666666] dark:text-[#A1A1AA]">
-              Shopping for one of these tones?
-            </span>
-            <Link to="/dashboard/smart-shop-scanner">
-              <Button variant="primary" size="sm">
-                <ShoppingBag className="h-3.5 w-3.5" />
-                Verify in Smart Shop Scanner
-                <ArrowRight className="h-3.5 w-3.5" />
-              </Button>
-            </Link>
-          </div>
         </Card>
       </div>
     </div>

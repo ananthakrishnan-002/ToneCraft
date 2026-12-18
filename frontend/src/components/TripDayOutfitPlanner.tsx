@@ -25,7 +25,7 @@ export const TripDayOutfitPlanner: React.FC<TripDayOutfitPlannerProps> = ({
   savedOutfits,
   initialDayOutfits = {},
   token,
-  apiBaseUrl = "http://127.0.0.1:8000",
+  apiBaseUrl = (import.meta.env.VITE_API_URL || "http://127.0.0.1:8000").replace(/\/+$/, ""),
   onSaved,
 }) => {
   const [dayOutfits, setDayOutfits] = useState<Record<string, number[]>>(initialDayOutfits);

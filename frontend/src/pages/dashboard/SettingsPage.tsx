@@ -1,4 +1,4 @@
-﻿import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Check,
   LogOut,
@@ -20,13 +20,62 @@ import { Gender, Season } from '../../types';
 const SEASONS: Season[] = ['Spring', 'Summer', 'Autumn', 'Winter'];
 
 const SKIN_DEPTH_LABELS: Record<number, string> = {
-  1: 'Step 1 Â· Porcelain Ivory',
-  2: 'Step 2 Â· Light Beige',
-  3: 'Step 3 Â· Warm Golden',
-  4: 'Step 4 Â· Rich Amber',
-  5: 'Step 5 Â· Deep Chestnut',
-  6: 'Step 6 Â· Espresso Ebony',
+  1: 'Step 1 · Porcelain Ivory',
+  2: 'Step 2 · Light Beige',
+  3: 'Step 3 · Warm Golden',
+  4: 'Step 4 · Rich Amber',
+  5: 'Step 5 · Deep Chestnut',
+  6: 'Step 6 · Espresso Ebony',
 };
+
+async function compressAvatarToDataUrl(
+  sourceUrl: string,
+  file?: File | null
+): Promise<string> {
+  const blob: Blob = file
+    ? file
+    : await (async () => {
+        const res = await fetch(sourceUrl);
+        if (!res.ok) {
+          throw new Error('Could not read the selected image. Please upload it again.');
+        }
+        return res.blob();
+      })();
+
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Could not decode the selected portrait image.'));
+      el.src = objectUrl;
+    });
+
+    const maxDim = 512;
+    const width = img.naturalWidth || img.width;
+    const height = img.naturalHeight || img.height;
+    const scale = Math.min(1, maxDim / Math.max(width, height));
+    const targetW = Math.max(1, Math.round(width * scale));
+    const targetH = Math.max(1, Math.round(height * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Canvas context unavailable for resizing portrait.');
+    }
+
+    // White backdrop so transparent PNGs don't turn black in JPEG
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, targetW, targetH);
+    ctx.drawImage(img, 0, 0, targetW, targetH);
+
+    return canvas.toDataURL('image/jpeg', 0.82);
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
 
 export const SettingsPage: React.FC = () => {
   const navigate = useNavigate();
@@ -45,6 +94,7 @@ export const SettingsPage: React.FC = () => {
   const [name, setName] = useState<string>(user.name);
   const [email, setEmail] = useState<string>(user.email);
   const [avatarUrl, setAvatarUrl] = useState<string>(user.avatarUrl);
+  const [pendingAvatarFile, setPendingAvatarFile] = useState<File | null>(null);
   const [profileError, setProfileError] = useState<string>('');
 
   // Studio behavior toggles (local demo preferences)
@@ -62,7 +112,13 @@ export const SettingsPage: React.FC = () => {
     setAvatarUrl(user.avatarUrl);
   }, [user.name, user.email, user.avatarUrl]);
 
-  const handleSaveProfile = (event: React.FormEvent) => {
+  const handleAvatarChange = (url: string, file?: File) => {
+    setAvatarUrl(url);
+    setPendingAvatarFile(file ?? null);
+    setProfileError('');
+  };
+
+  const handleSaveProfile = async (event: React.FormEvent) => {
     event.preventDefault();
 
     if (!name.trim() || name.trim().length < 2) {
@@ -75,16 +131,35 @@ export const SettingsPage: React.FC = () => {
     }
 
     setProfileError('');
-    updateUserProfile({
-      name: name.trim(),
-      email: email.trim(),
-      avatarUrl:
+    try {
+      let finalAvatarUrl =
         avatarUrl ||
         (user.gender === 'men'
           ? STUDIO_IMAGES.menPortrait
-          : STUDIO_IMAGES.womenPortrait),
-    });
-    showToast('Saved profile and portrait settings');
+          : STUDIO_IMAGES.womenPortrait);
+
+      if (pendingAvatarFile || finalAvatarUrl.startsWith('blob:')) {
+        finalAvatarUrl = await compressAvatarToDataUrl(
+          finalAvatarUrl,
+          pendingAvatarFile
+        );
+      }
+
+      setPendingAvatarFile(null);
+      setAvatarUrl(finalAvatarUrl);
+      updateUserProfile({
+        name: name.trim(),
+        email: email.trim(),
+        avatarUrl: finalAvatarUrl,
+      });
+      showToast('Saved profile and portrait settings');
+    } catch (err) {
+      setProfileError(
+        err instanceof Error
+          ? err.message
+          : 'Could not process the selected portrait image.'
+      );
+    }
   };
 
   const handleGenderTrackSwitch = (nextGender: Gender) => {
@@ -98,6 +173,7 @@ export const SettingsPage: React.FC = () => {
   };
 
   const handleResetDefaults = () => {
+    setPendingAvatarFile(null);
     const defaultGender: Gender = user.gender;
     const defaultPortrait =
       defaultGender === 'men'
@@ -149,7 +225,7 @@ export const SettingsPage: React.FC = () => {
               {user.name}
             </h2>
             <p className="text-xs text-[#666666] dark:text-[#A1A1AA]">
-              {user.email} Â· {user.undertone} Undertone Â·{' '}
+              {user.email} · {user.undertone} Undertone ·{' '}
               {SKIN_DEPTH_LABELS[user.skinDepth] || `Step ${user.skinDepth}`}
             </p>
           </div>
@@ -181,7 +257,7 @@ export const SettingsPage: React.FC = () => {
             <ImageUploadBox
               label="Studio Portrait (Used in Color Analysis & Try-On)"
               imageUrl={avatarUrl}
-              onImageChange={(url) => setAvatarUrl(url)}
+              onImageChange={handleAvatarChange}
               buttonLabel="Upload portrait photo"
               helperText="Upload a daylight portrait or choose a built-in sample below"
               aspectClassName="h-48"
@@ -191,15 +267,15 @@ export const SettingsPage: React.FC = () => {
               <span className="text-[#858585]">Restore sample portrait:</span>
               <button
                 type="button"
-                onClick={() => setAvatarUrl(STUDIO_IMAGES.womenPortrait)}
+                onClick={() => { setPendingAvatarFile(null); setAvatarUrl(STUDIO_IMAGES.womenPortrait); }}
                 className="font-semibold text-[#8570B5] hover:underline"
               >
                 Women Sample
               </button>
-              <span className="text-[#CCCCCC]">Â·</span>
+              <span className="text-[#CCCCCC]">·</span>
               <button
                 type="button"
-                onClick={() => setAvatarUrl(STUDIO_IMAGES.menPortrait)}
+                onClick={() => { setPendingAvatarFile(null); setAvatarUrl(STUDIO_IMAGES.menPortrait); }}
                 className="font-semibold text-[#8570B5] hover:underline"
               >
                 Men Sample
@@ -270,7 +346,7 @@ export const SettingsPage: React.FC = () => {
                     : 'border-[#E5DFD5] bg-[#F8F6F2] hover:border-[#8570B5]/60 dark:border-[#323238] dark:bg-[#1E1E22]'
                 }`}
               >
-                <p className="text-sm font-semibold">Womenâ€™s Atelier</p>
+                <p className="text-sm font-semibold">Women’s Atelier</p>
                 <p className="mt-0.5 text-[11px] text-[#666666] dark:text-[#A1A1AA]">
                   Daily Edit, Dresses & Evening, My Outfit Rack
                 </p>
@@ -285,7 +361,7 @@ export const SettingsPage: React.FC = () => {
                     : 'border-[#E5DFD5] bg-[#F8F6F2] hover:border-[#8570B5]/60 dark:border-[#323238] dark:bg-[#1E1E22]'
                 }`}
               >
-                <p className="text-sm font-semibold">Menâ€™s Atelier</p>
+                <p className="text-sm font-semibold">Men’s Atelier</p>
                 <p className="mt-0.5 text-[11px] text-[#666666] dark:text-[#A1A1AA]">
                   Daily Edit, Formal & Travel, My Menswear Rack
                 </p>
@@ -339,7 +415,7 @@ export const SettingsPage: React.FC = () => {
               })}
             </div>
 
-            {/* Skin Depth Selector (1â€“6) */}
+            {/* Skin Depth Selector (1–6) */}
             <div className="space-y-1.5 pt-1">
               <div className="flex justify-between text-xs font-medium">
                 <span>Skin Depth Level</span>
@@ -453,7 +529,7 @@ export const SettingsPage: React.FC = () => {
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E5DFD5] pt-3 dark:border-[#323238]">
               <span className="inline-flex items-center gap-1.5 text-[11px] text-[#858585]">
                 <Shield className="h-3.5 w-3.5 text-[#8570B5]" />
-                Local browser session Â· No external data stored
+                Synced with your ToneCraft account · Weather via Open-Meteo
               </span>
 
               <Button

@@ -1,4 +1,4 @@
-﻿import React, { useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ChevronDown,
   LogOut,
@@ -30,9 +30,7 @@ const ROUTE_TITLES: Record<string, string> = {
   '/dashboard/virtual-closet': 'Virtual Closet',
   '/dashboard/outfit-generator': 'Outfit Generator',
   '/dashboard/virtual-try-on': 'Virtual Try-On',
-  '/dashboard/live-color-matcher': 'Live Color Matcher',
   '/dashboard/closet-synergy': 'Closet Synergy',
-  '/dashboard/smart-shop-scanner': 'Smart Shop Scanner',
   '/dashboard/trip-planner': 'Trip Planner',
   '/dashboard/style-timeline': 'Style Timeline',
   '/dashboard/analytics': 'Wardrobe Analytics',
@@ -82,9 +80,7 @@ export const Topbar: React.FC<TopbarProps> = ({ onOpenMobile }) => {
       { label: 'Virtual Closet', path: '/dashboard/virtual-closet' },
       { label: 'Outfit Generator', path: '/dashboard/outfit-generator' },
       { label: 'Virtual Try-On', path: '/dashboard/virtual-try-on' },
-      { label: 'Live Color Matcher', path: '/dashboard/live-color-matcher' },
       { label: 'Closet Synergy', path: '/dashboard/closet-synergy' },
-      { label: 'Smart Shop Scanner', path: '/dashboard/smart-shop-scanner' },
       { label: 'Trip Planner', path: '/dashboard/trip-planner' },
       { label: 'Style Timeline', path: '/dashboard/style-timeline' },
       { label: 'Wardrobe Analytics', path: '/dashboard/analytics' },
@@ -179,7 +175,7 @@ export const Topbar: React.FC<TopbarProps> = ({ onOpenMobile }) => {
                       className="flex w-full items-center justify-between px-3.5 py-2 text-left text-xs font-medium text-[#252525] hover:bg-[#EEE9F6]/70 dark:text-[#F5F3EF] dark:hover:bg-[#2E293D]"
                     >
                       <span>{tool.label}</span>
-                      <span className="text-[10px] text-[#858585]">Open â†’</span>
+                      <span className="text-[10px] text-[#858585]">Open →</span>
                     </button>
                   ))
                 )}
@@ -264,7 +260,7 @@ export const Topbar: React.FC<TopbarProps> = ({ onOpenMobile }) => {
                       {user.name}
                     </p>
                     <p className="truncate text-[11px] text-[#858585]">
-                      {user.subSeason} Â· {user.undertone}
+                      {user.subSeason} · {user.undertone}
                     </p>
                   </div>
 

@@ -80,6 +80,22 @@ def update_my_profile(
         current_user.sub_season = updates.sub_season
     if updates.undertone is not None:
         current_user.undertone = updates.undertone
+    if updates.avatar_url is not None:
+        clean_avatar = updates.avatar_url.strip()
+        if clean_avatar == "":
+            current_user.avatar_url = None
+        else:
+            if len(clean_avatar) > 2_000_000:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Profile image is too large. Please upload a smaller photo.",
+                )
+            if clean_avatar.startswith("blob:"):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Temporary blob URLs cannot be saved. Please re-upload the image.",
+                )
+            current_user.avatar_url = clean_avatar
 
     db.commit()
     db.refresh(current_user)

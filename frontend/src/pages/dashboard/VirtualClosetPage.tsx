@@ -1,8 +1,11 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Edit3,
   Eye,
+  Pipette,
   Plus,
+  RefreshCw,
   Search,
   Shirt,
   Sparkles,
@@ -11,6 +14,15 @@ import {
 import { useNavigate } from 'react-router-dom';
 import { ImageUploadBox } from '../../components/ImageUploadBox';
 import { OutfitRack } from '../../components/OutfitRack';
+import {
+  ExtractedColorCluster,
+  GarmentColorExtractionResponse,
+  GarmentColorScoreResponse,
+  getVerdictBadgeClasses,
+  ScoredClosetItem,
+  WardrobeGapAnalysisResponse,
+  WardrobeGapPanel,
+} from '../../components/WardrobeGapPanel';
 import { Badge, Button, Card, Input, Modal } from '../../components/ui';
 import { useToneCraft } from '../../context/ToneCraftContext';
 import {
@@ -19,6 +31,10 @@ import {
   OutfitOccasion,
   Season,
 } from '../../types';
+import { apiRequest, getToken } from '../../utils/api';
+
+const viteEnv = (import.meta as { env?: Record<string, string> }).env;
+const API_BASE_URL = (viteEnv?.VITE_API_URL || 'http://127.0.0.1:8000').replace(/\/+$/, '');
 
 const ALL_CATEGORIES: ClothingCategory[] = [
   'Tops',
@@ -37,6 +53,71 @@ const OCCASIONS: Exclude<OutfitOccasion, 'All'>[] = [
   'Travel',
 ];
 
+const ALLOWED_IMAGE_TYPES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+]);
+
+function normalizeHexForInput(raw: string): string {
+  const clean = (raw || '').trim().replace('#', '');
+  if (/^[0-9A-Fa-f]{6}$/.test(clean)) return `#${clean.toUpperCase()}`;
+  if (/^[0-9A-Fa-f]{3}$/.test(clean)) {
+    return `#${clean
+      .split('')
+      .map((ch) => ch + ch)
+      .join('')
+      .toUpperCase()}`;
+  }
+  return '#B98E62';
+}
+
+async function imageUrlToUploadFile(src: string): Promise<File> {
+  const res = await fetch(src);
+  if (!res.ok) {
+    throw new Error('Could not read the selected garment photo.');
+  }
+  const blob = await res.blob();
+
+  if (ALLOWED_IMAGE_TYPES.has(blob.type)) {
+    const ext = blob.type.includes('png')
+      ? 'png'
+      : blob.type.includes('webp')
+      ? 'webp'
+      : 'jpg';
+    return new File([blob], `garment.${ext}`, { type: blob.type });
+  }
+
+  // Fallback: re-encode unusual formats (e.g., AVIF/empty MIME) to JPEG via canvas
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Could not decode garment image.'));
+      el.src = objectUrl;
+    });
+    const canvas = document.createElement('canvas');
+    canvas.width = img.naturalWidth || img.width;
+    canvas.height = img.naturalHeight || img.height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas context is unavailable.');
+    ctx.drawImage(img, 0, 0);
+
+    const jpegBlob = await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob(
+        (b) => (b ? resolve(b) : reject(new Error('Image encoding failed.'))),
+        'image/jpeg',
+        0.92
+      );
+    });
+    return new File([jpegBlob], 'garment.jpg', { type: 'image/jpeg' });
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
 export const VirtualClosetPage: React.FC = () => {
   const navigate = useNavigate();
   const {
@@ -51,6 +132,8 @@ export const VirtualClosetPage: React.FC = () => {
   } = useToneCraft();
 
   const isMen = user.gender === 'men';
+  const token = getToken();
+  const hasToken = Boolean(token);
 
   // Filter states
   const [selectedCategory, setSelectedCategory] = useState<
@@ -65,7 +148,7 @@ export const VirtualClosetPage: React.FC = () => {
   const [viewingItem, setViewingItem] = useState<ClosetItem | null>(null);
   const [deletingItem, setDeletingItem] = useState<ClosetItem | null>(null);
 
-  // Add / Edit form fields in plain useState
+  // Add / Edit form fields
   const [name, setName] = useState('');
   const [category, setCategory] = useState<ClothingCategory>('Tops');
   const [colorName, setColorName] = useState('Warm Ivory');
@@ -76,6 +159,26 @@ export const VirtualClosetPage: React.FC = () => {
   const [imageUrl, setImageUrl] = useState('');
   const [notes, setNotes] = useState('');
   const [formError, setFormError] = useState('');
+
+  // Priority 2: Wardrobe Gap Analysis state
+  const [gapAnalysis, setGapAnalysis] =
+    useState<WardrobeGapAnalysisResponse | null>(null);
+  const [gapLoading, setGapLoading] = useState(false);
+  const [gapError, setGapError] = useState<string | null>(null);
+  const gapReqIdRef = useRef(0);
+
+  // Priority 2: Auto-Color Extraction & Live Score state (Add/Edit Modal)
+  const [extractingColors, setExtractingColors] = useState(false);
+  const [extractedColors, setExtractedColors] = useState<
+    ExtractedColorCluster[]
+  >([]);
+  const [extractionMethod, setExtractionMethod] = useState<string | null>(null);
+  const [extractError, setExtractError] = useState<string | null>(null);
+  const [liveScore, setLiveScore] = useState<GarmentColorScoreResponse | null>(
+    null
+  );
+  const [scoringColor, setScoringColor] = useState(false);
+  const extractReqIdRef = useRef(0);
 
   // Categories available for the active gender (excludes Dresses for Men)
   const availableCategories = useMemo(
@@ -96,6 +199,194 @@ export const VirtualClosetPage: React.FC = () => {
         !/dress|blouse|skirt/i.test(item.name)
     );
   }, [closetItems, isMen]);
+
+  // Stable signature so gap-analysis re-runs only when items or season actually change
+  const gapInputSignature = useMemo(
+    () =>
+      genderEligibleItems
+        .map((i) => `${i.id}|${i.name}|${i.category}|${i.colorHex}`)
+        .join(';;'),
+    [genderEligibleItems]
+  );
+
+  const fetchGapAnalysis = useCallback(async () => {
+    if (!getToken()) {
+      setGapAnalysis(null);
+      setGapError(null);
+      return;
+    }
+
+    const reqId = ++gapReqIdRef.current;
+    setGapLoading(true);
+    setGapError(null);
+
+    try {
+      const data = await apiRequest<WardrobeGapAnalysisResponse>(
+        '/api/closet/gap-analysis',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            items: genderEligibleItems.map((item) => ({
+              id: item.id,
+              name: item.name,
+              category: item.category,
+              color_hex: normalizeHexForInput(item.colorHex),
+            })),
+            sub_season: user.subSeason,
+            season: user.season,
+          }),
+        }
+      );
+
+      if (reqId !== gapReqIdRef.current) return;
+      setGapAnalysis(data);
+    } catch (err) {
+      if (reqId !== gapReqIdRef.current) return;
+      setGapError(
+        err instanceof Error
+          ? err.message
+          : 'Could not run gap analysis. Check that FastAPI is running on port 8000.'
+      );
+    } finally {
+      if (reqId === gapReqIdRef.current) {
+        setGapLoading(false);
+      }
+    }
+  }, [genderEligibleItems, user.season, user.subSeason]);
+
+  useEffect(() => {
+    if (!hasToken) {
+      setGapAnalysis(null);
+      setGapError(null);
+      return;
+    }
+    fetchGapAnalysis();
+  }, [hasToken, gapInputSignature, user.season, user.subSeason, fetchGapAnalysis]);
+
+  // Map scored items by ID for fast badge lookup on cards & detail modal
+  const itemScoreMap = useMemo(() => {
+    const map = new Map<string, ScoredClosetItem>();
+    if (!gapAnalysis) return map;
+    for (const row of gapAnalysis.item_scores) {
+      if (row.id !== null && row.id !== undefined) {
+        map.set(String(row.id), row);
+      }
+    }
+    return map;
+  }, [gapAnalysis]);
+
+  // Debounced live delta-E scoring inside the Add/Edit modal
+  useEffect(() => {
+    if (!formModalOpen || !hasToken) {
+      setLiveScore(null);
+      setScoringColor(false);
+      return;
+    }
+
+    const clean = colorHex.trim();
+    if (!/^#[0-9A-Fa-f]{6}$/.test(clean)) {
+      setLiveScore(null);
+      return;
+    }
+
+    let cancelled = false;
+    setScoringColor(true);
+
+    const timer = window.setTimeout(async () => {
+      try {
+        const result = await apiRequest<GarmentColorScoreResponse>(
+          '/api/closet/score-color',
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              color_hex: clean.toUpperCase(),
+              sub_season: user.subSeason,
+              season: user.season,
+            }),
+          }
+        );
+        if (!cancelled) {
+          setLiveScore(result);
+        }
+      } catch {
+        if (!cancelled) {
+          setLiveScore(null);
+        }
+      } finally {
+        if (!cancelled) {
+          setScoringColor(false);
+        }
+      }
+    }, 280);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [formModalOpen, hasToken, colorHex, user.subSeason, user.season]);
+
+  const handleExtractColors = useCallback(
+    async (src: string, applyDominant = true) => {
+      if (!src) return;
+
+      const authToken = getToken();
+      if (!authToken) {
+        setExtractError('Sign in first to auto-extract colors from garment photos.');
+        return;
+      }
+
+      const reqId = ++extractReqIdRef.current;
+      setExtractingColors(true);
+      setExtractError(null);
+
+      try {
+        const file = await imageUrlToUploadFile(src);
+        const formData = new FormData();
+        formData.append('image', file);
+
+        const res = await fetch(`${API_BASE_URL}/api/closet/extract-color?k=4`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${authToken}`,
+          },
+          body: formData,
+        });
+
+        const payload = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(
+            payload?.detail || `Color extraction failed (HTTP ${res.status}).`
+          );
+        }
+
+        if (reqId !== extractReqIdRef.current) return;
+
+        const data = payload as GarmentColorExtractionResponse;
+        setExtractedColors(data.colors || []);
+        setExtractionMethod(data.segmentation_method || null);
+
+        if (applyDominant && data.dominant_hex) {
+          setColorHex(data.dominant_hex.toUpperCase());
+          setColorName(data.dominant_name || 'Extracted Tone');
+          showToast(
+            `Detected ${data.dominant_name} (${data.dominant_hex.toUpperCase()})`
+          );
+        }
+      } catch (err) {
+        if (reqId !== extractReqIdRef.current) return;
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Could not extract colors from this image.';
+        setExtractError(msg);
+      } finally {
+        if (reqId === extractReqIdRef.current) {
+          setExtractingColors(false);
+        }
+      }
+    },
+    [showToast]
+  );
 
   // Unique color dots extracted from the visible closet
   const uniqueColorDots = useMemo(() => {
@@ -132,8 +423,19 @@ export const VirtualClosetPage: React.FC = () => {
     });
   }, [genderEligibleItems, selectedCategory, selectedColorHex, searchQuery]);
 
+  const resetModalExtraction = () => {
+    extractReqIdRef.current += 1;
+    setExtractingColors(false);
+    setExtractedColors([]);
+    setExtractionMethod(null);
+    setExtractError(null);
+    setLiveScore(null);
+    setScoringColor(false);
+  };
+
   // Open modal for adding a new garment
   const openAddModal = () => {
+    resetModalExtraction();
     setEditingItem(null);
     setName('');
     setCategory('Tops');
@@ -149,19 +451,25 @@ export const VirtualClosetPage: React.FC = () => {
 
   // Open modal pre-filled for editing an existing garment
   const openEditModal = (item: ClosetItem) => {
+    resetModalExtraction();
     setEditingItem(item);
     setName(item.name);
     setCategory(
       isMen && item.category === 'Dresses' ? 'Outerwear' : item.category
     );
     setColorName(item.colorName);
-    setColorHex(item.colorHex);
+    setColorHex(normalizeHexForInput(item.colorHex));
     setSeason(item.season);
     setOccasion(item.occasion);
     setImageUrl(item.imageUrl);
     setNotes(item.notes || '');
     setFormError('');
     setFormModalOpen(true);
+  };
+
+  const closeFormModal = () => {
+    resetModalExtraction();
+    setFormModalOpen(false);
   };
 
   // Validate and save Add or Edit form
@@ -179,13 +487,14 @@ export const VirtualClosetPage: React.FC = () => {
 
     const safeCategory =
       isMen && category === 'Dresses' ? 'Outerwear' : category;
+    const normalizedHex = normalizeHexForInput(colorHex);
 
     if (editingItem) {
       updateClosetItem(editingItem.id, {
         name: name.trim(),
         category: safeCategory,
         colorName: colorName.trim() || 'Custom Tone',
-        colorHex,
+        colorHex: normalizedHex,
         season,
         occasion,
         imageUrl,
@@ -196,7 +505,7 @@ export const VirtualClosetPage: React.FC = () => {
         name: name.trim(),
         category: safeCategory,
         colorName: colorName.trim() || 'Custom Tone',
-        colorHex,
+        colorHex: normalizedHex,
         season,
         occasion,
         imageUrl,
@@ -205,7 +514,7 @@ export const VirtualClosetPage: React.FC = () => {
       });
     }
 
-    setFormModalOpen(false);
+    closeFormModal();
   };
 
   const handleConfirmDelete = () => {
@@ -238,6 +547,8 @@ export const VirtualClosetPage: React.FC = () => {
     navigate('/dashboard/virtual-try-on');
   };
 
+  const viewingScore = viewingItem ? itemScoreMap.get(viewingItem.id) : undefined;
+
   return (
     <div className="space-y-6">
       {/* 1. Embedded Outfit Rack (My Outfit Rack / My Menswear Rack) */}
@@ -263,7 +574,16 @@ export const VirtualClosetPage: React.FC = () => {
         </Button>
       </div>
 
-      {/* 3. Filter Controls: Search Box + Category Pills + Color Dots */}
+      {/* 3. Season Match & Gap Analysis Panel */}
+      <WardrobeGapPanel
+        analysis={gapAnalysis}
+        loading={gapLoading}
+        error={gapError}
+        hasToken={hasToken}
+        onRefresh={fetchGapAnalysis}
+      />
+
+      {/* 4. Filter Controls: Search Box + Category Pills + Color Dots */}
       <Card className="space-y-4">
         <div className="flex flex-col justify-between gap-3 md:flex-row md:items-center">
           {/* Category Filter Buttons */}
@@ -325,9 +645,7 @@ export const VirtualClosetPage: React.FC = () => {
               <button
                 key={dot.hex}
                 type="button"
-                onClick={() =>
-                  setSelectedColorHex(active ? 'ALL' : dot.hex)
-                }
+                onClick={() => setSelectedColorHex(active ? 'ALL' : dot.hex)}
                 title={`${dot.label} (${dot.hex})`}
                 aria-label={`Filter by ${dot.label}`}
                 className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] transition ${
@@ -347,7 +665,7 @@ export const VirtualClosetPage: React.FC = () => {
         </div>
       </Card>
 
-      {/* 4. Garment Grid */}
+      {/* 5. Garment Grid */}
       {filteredItems.length === 0 ? (
         <Card className="py-12 text-center">
           <Shirt className="mx-auto h-8 w-8 text-[#8570B5]" />
@@ -383,117 +701,215 @@ export const VirtualClosetPage: React.FC = () => {
         </Card>
       ) : (
         <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4">
-          {filteredItems.map((item) => (
-            <Card
-              key={item.id}
-              padding="none"
-              hover
-              className="flex flex-col overflow-hidden"
-            >
-              {/* Image Header */}
-              <div className="relative h-52 w-full overflow-hidden bg-[#E9E1D5] dark:bg-[#18181B]">
-                <img
-                  src={item.imageUrl}
-                  alt={item.name}
-                  className="h-full w-full object-cover transition-transform duration-300 hover:scale-105"
-                />
-                <div className="absolute left-2.5 top-2.5 flex items-center gap-1.5">
-                  <Badge variant="default">{item.category}</Badge>
-                  <Badge variant="violet">{item.season}</Badge>
-                </div>
+          {filteredItems.map((item) => {
+            const match = itemScoreMap.get(item.id);
+            return (
+              <Card
+                key={item.id}
+                padding="none"
+                hover
+                className="flex flex-col overflow-hidden"
+              >
+                {/* Image Header */}
+                <div className="relative h-52 w-full overflow-hidden bg-[#E9E1D5] dark:bg-[#18181B]">
+                  <img
+                    src={item.imageUrl}
+                    alt={item.name}
+                    className="h-full w-full object-cover transition-transform duration-300 hover:scale-105"
+                  />
+                  <div className="absolute left-2.5 top-2.5 flex items-center gap-1.5">
+                    <Badge variant="default">{item.category}</Badge>
+                    <Badge variant="violet">{item.season}</Badge>
+                  </div>
 
-                {/* Quick Icon Bar: View / Edit / Delete */}
-                <div className="absolute right-2.5 top-2.5 flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => setViewingItem(item)}
-                    title="Inspect garment"
-                    aria-label={`View ${item.name}`}
-                    className="rounded-lg bg-white/90 p-1.5 text-[#252525] shadow-xs transition hover:bg-white hover:text-[#8570B5]"
-                  >
-                    <Eye className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => openEditModal(item)}
-                    title="Edit garment"
-                    aria-label={`Edit ${item.name}`}
-                    className="rounded-lg bg-white/90 p-1.5 text-[#252525] shadow-xs transition hover:bg-white hover:text-[#8570B5]"
-                  >
-                    <Edit3 className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setDeletingItem(item)}
-                    title="Delete garment"
-                    aria-label={`Delete ${item.name}`}
-                    className="rounded-lg bg-white/90 p-1.5 text-[#252525] shadow-xs transition hover:bg-white hover:text-rose-600"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              </div>
-
-              {/* Card Details */}
-              <div className="flex flex-1 flex-col justify-between space-y-3 p-4">
-                <div className="space-y-1.5">
-                  <h3 className="line-clamp-1 text-sm font-semibold text-[#252525] dark:text-[#F5F3EF]">
-                    {item.name}
-                  </h3>
-                  <div className="flex items-center justify-between text-xs text-[#858585] dark:text-[#A1A1AA]">
-                    <span className="inline-flex items-center gap-1.5">
-                      <span
-                        className="h-3 w-3 rounded-full border border-black/15"
-                        style={{ backgroundColor: item.colorHex }}
-                      />
-                      {item.colorName}
-                    </span>
-                    <span>{item.wearCount} wears</span>
+                  {/* Quick Icon Bar: View / Edit / Delete */}
+                  <div className="absolute right-2.5 top-2.5 flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setViewingItem(item)}
+                      title="Inspect garment"
+                      aria-label={`View ${item.name}`}
+                      className="rounded-lg bg-white/90 p-1.5 text-[#252525] shadow-xs transition hover:bg-white hover:text-[#8570B5]"
+                    >
+                      <Eye className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openEditModal(item)}
+                      title="Edit garment"
+                      aria-label={`Edit ${item.name}`}
+                      className="rounded-lg bg-white/90 p-1.5 text-[#252525] shadow-xs transition hover:bg-white hover:text-[#8570B5]"
+                    >
+                      <Edit3 className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDeletingItem(item)}
+                      title="Delete garment"
+                      aria-label={`Delete ${item.name}`}
+                      className="rounded-lg bg-white/90 p-1.5 text-[#252525] shadow-xs transition hover:bg-white hover:text-rose-600"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
                   </div>
                 </div>
 
-                {/* Bottom Action Buttons */}
-                <div className="grid grid-cols-2 gap-2 pt-1">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => handleSendToRack(item)}
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    To Rack
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => handleTryOnGarment(item)}
-                  >
-                    <Sparkles className="h-3.5 w-3.5 text-[#8570B5]" />
-                    Try On
-                  </Button>
+                {/* Card Details */}
+                <div className="flex flex-1 flex-col justify-between space-y-3 p-4">
+                  <div className="space-y-1.5">
+                    <h3 className="line-clamp-1 text-sm font-semibold text-[#252525] dark:text-[#F5F3EF]">
+                      {item.name}
+                    </h3>
+                    <div className="flex items-center justify-between text-xs text-[#858585] dark:text-[#A1A1AA]">
+                      <span className="inline-flex min-w-0 items-center gap-1.5">
+                        <span
+                          className="h-3 w-3 shrink-0 rounded-full border border-black/15"
+                          style={{ backgroundColor: item.colorHex }}
+                        />
+                        <span className="truncate">{item.colorName}</span>
+                      </span>
+                      <span className="shrink-0">{item.wearCount} wears</span>
+                    </div>
+
+                    {match && (
+                      <div className="pt-0.5">
+                        <span
+                          title={`ΔE₇₆ to closest ${match.sub_season} swatch: ${match.delta_e_rec}`}
+                          className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${getVerdictBadgeClasses(
+                            match.verdict
+                          )}`}
+                        >
+                          <span className="font-mono">{match.score}</span>
+                          <span>· {match.verdict}</span>
+                          <span className="font-mono opacity-80">
+                            (ΔE {match.delta_e_rec})
+                          </span>
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Bottom Action Buttons */}
+                  <div className="grid grid-cols-2 gap-2 pt-1">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => handleSendToRack(item)}
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      To Rack
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => handleTryOnGarment(item)}
+                    >
+                      <Sparkles className="h-3.5 w-3.5 text-[#8570B5]" />
+                      Try On
+                    </Button>
+                  </div>
                 </div>
-              </div>
-            </Card>
-          ))}
+              </Card>
+            );
+          })}
         </div>
       )}
 
       {/* Modal 1: Add / Edit Garment */}
       <Modal
         open={formModalOpen}
-        onClose={() => setFormModalOpen(false)}
+        onClose={closeFormModal}
         title={editingItem ? 'Edit Garment' : 'Add New Garment'}
-        subtitle="Digitize a piece into your Virtual Closet with its dominant color tone."
+        subtitle="Upload a garment photo to auto-extract its dominant CIELAB tones and season match."
       >
         <form onSubmit={handleSaveGarment} className="space-y-4">
-          <ImageUploadBox
-            label="Garment Photo"
-            imageUrl={imageUrl}
-            onImageChange={(url) => setImageUrl(url)}
-            buttonLabel="Upload garment photo"
-            aspectClassName="h-44"
-          />
+          <div className="space-y-2">
+            <ImageUploadBox
+              label="Garment Photo"
+              imageUrl={imageUrl}
+              onImageChange={(url) => {
+                setImageUrl(url);
+                if (!url) {
+                  resetModalExtraction();
+                } else if (getToken()) {
+                  handleExtractColors(url, true);
+                }
+              }}
+              buttonLabel="Upload garment photo"
+              aspectClassName="h-44"
+            />
+
+            {imageUrl && (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={extractingColors || !hasToken}
+                  onClick={() => handleExtractColors(imageUrl, true)}
+                >
+                  {extractingColors ? (
+                    <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Pipette className="h-3.5 w-3.5 text-[#8570B5]" />
+                  )}
+                  {extractingColors ? 'Extracting Colors...' : 'Auto-Extract Colors'}
+                </Button>
+                {extractionMethod && (
+                  <span className="font-mono text-[10px] text-[#858585]">
+                    Mask: {extractionMethod}
+                  </span>
+                )}
+              </div>
+            )}
+
+            {extractError && (
+              <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-800 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-200">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>{extractError}</span>
+              </div>
+            )}
+
+            {extractedColors.length > 0 && (
+              <div className="space-y-1.5 rounded-xl border border-[#E5DFD5] bg-[#F8F6F2] p-2.5 dark:border-[#323238] dark:bg-[#1E1E22]">
+                <p className="text-[10px] font-semibold uppercase tracking-wider text-[#666666] dark:text-[#A1A1AA]">
+                  Detected Dominant Colors — click to apply
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {extractedColors.map((cluster) => {
+                    const selected =
+                      colorHex.toUpperCase() === cluster.hex.toUpperCase();
+                    return (
+                      <button
+                        key={cluster.hex}
+                        type="button"
+                        onClick={() => {
+                          setColorHex(cluster.hex.toUpperCase());
+                          setColorName(cluster.name);
+                        }}
+                        className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-1 text-[11px] transition ${
+                          selected
+                            ? 'border-[#8570B5] bg-[#EEE9F6] font-semibold text-[#5F4B8B] dark:bg-[#2E293D] dark:text-[#C5B6E8]'
+                            : 'border-[#DDD5C8] bg-white text-[#444444] hover:border-[#8570B5]/60 dark:border-[#383840] dark:bg-[#252529] dark:text-[#D4D4D8]'
+                        }`}
+                      >
+                        <span
+                          className="h-3.5 w-3.5 rounded-full border border-black/15"
+                          style={{ backgroundColor: cluster.hex }}
+                        />
+                        <span>{cluster.name}</span>
+                        <span className="font-mono text-[10px] opacity-75">
+                          {cluster.percentage}%
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
 
           <Input
             label="Garment Name"
@@ -529,10 +945,10 @@ export const VirtualClosetPage: React.FC = () => {
               <div className="flex items-center gap-2">
                 <input
                   type="color"
-                  value={colorHex}
+                  value={normalizeHexForInput(colorHex)}
                   onChange={(e) => setColorHex(e.target.value.toUpperCase())}
                   aria-label="Pick dominant garment color"
-                  className="h-10 w-11 cursor-pointer rounded-lg border border-[#DDD5C8] bg-white p-1 dark:border-[#383840] dark:bg-[#1E1E22]"
+                  className="h-10 w-11 shrink-0 cursor-pointer rounded-lg border border-[#DDD5C8] bg-white p-1 dark:border-[#383840] dark:bg-[#1E1E22]"
                 />
                 <input
                   type="text"
@@ -542,6 +958,26 @@ export const VirtualClosetPage: React.FC = () => {
                   className="w-full rounded-xl border border-[#DDD5C8] bg-white px-3 py-2 text-sm text-[#252525] focus:border-[#8570B5] focus:outline-none dark:border-[#383840] dark:bg-[#1E1E22] dark:text-[#F5F3EF]"
                 />
               </div>
+              {/* Live ΔE₇₆ score indicator */}
+              {hasToken && (
+                <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[11px]">
+                  <span className="font-mono text-[#858585]">
+                    {normalizeHexForInput(colorHex)}
+                  </span>
+                  {scoringColor ? (
+                    <span className="text-[#858585]">Scoring...</span>
+                  ) : liveScore ? (
+                    <span
+                      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-semibold ${getVerdictBadgeClasses(
+                        liveScore.verdict
+                      )}`}
+                    >
+                      {liveScore.score}/100 · {liveScore.verdict} (ΔE{' '}
+                      {liveScore.delta_e_rec} vs {liveScore.sub_season})
+                    </span>
+                  ) : null}
+                </div>
+              )}
             </div>
           </div>
 
@@ -597,11 +1033,7 @@ export const VirtualClosetPage: React.FC = () => {
           )}
 
           <div className="flex justify-end gap-2 pt-2">
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => setFormModalOpen(false)}
-            >
+            <Button type="button" variant="outline" onClick={closeFormModal}>
               Cancel
             </Button>
             <Button type="submit" variant="primary">
@@ -634,19 +1066,51 @@ export const VirtualClosetPage: React.FC = () => {
               <Badge variant="violet">{viewingItem.season}</Badge>
               <Badge variant="beige">{viewingItem.occasion}</Badge>
               <Badge variant="outline">{viewingItem.wearCount} Wears</Badge>
+              {viewingScore && (
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-semibold ${getVerdictBadgeClasses(
+                    viewingScore.verdict
+                  )}`}
+                >
+                  {viewingScore.score}/100 · {viewingScore.verdict}
+                </span>
+              )}
             </div>
 
-            <div className="flex items-center gap-3 rounded-xl border border-[#E5DFD5] bg-white p-3 dark:border-[#323238] dark:bg-[#252529]">
-              <span
-                className="h-8 w-8 rounded-full border border-black/15"
-                style={{ backgroundColor: viewingItem.colorHex }}
-              />
-              <div>
-                <p className="text-sm font-semibold">{viewingItem.colorName}</p>
-                <p className="font-mono text-xs text-[#858585]">
-                  {viewingItem.colorHex}
-                </p>
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E5DFD5] bg-white p-3 dark:border-[#323238] dark:bg-[#252529]">
+              <div className="flex items-center gap-3">
+                <span
+                  className="h-8 w-8 rounded-full border border-black/15"
+                  style={{ backgroundColor: viewingItem.colorHex }}
+                />
+                <div>
+                  <p className="text-sm font-semibold">
+                    {viewingItem.colorName}
+                  </p>
+                  <p className="font-mono text-xs text-[#858585]">
+                    {viewingItem.colorHex.toUpperCase()}
+                  </p>
+                </div>
               </div>
+
+              {viewingScore && (
+                <div className="flex items-center gap-3 text-[11px] text-[#666666] dark:text-[#A1A1AA]">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span
+                      className="h-4 w-4 rounded-full border border-black/15"
+                      style={{
+                        backgroundColor: viewingScore.closest_recommended_hex,
+                      }}
+                    />
+                    <span className="font-mono">
+                      Rec ΔE {viewingScore.delta_e_rec}
+                    </span>
+                  </span>
+                  <span className="font-mono">
+                    Limit ΔE {viewingScore.delta_e_avoid}
+                  </span>
+                </div>
+              )}
             </div>
 
             {viewingItem.notes && (

@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, Column, DateTime, Float, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import relationship
 from .database import Base
 
@@ -15,12 +15,14 @@ class User(Base):
     season = Column(String(30), default="Autumn")
     sub_season = Column(String(50), default="Soft Autumn")
     undertone = Column(String(30), default="Warm-Neutral")
+    avatar_url = Column(Text, nullable=True)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
     closet_items = relationship("ClosetItem", back_populates="owner", cascade="all, delete-orphan")
     outfits = relationship("Outfit", back_populates="owner", cascade="all, delete-orphan")
     trips = relationship("Trip", back_populates="owner", cascade="all, delete-orphan")
     timeline_logs = relationship("TimelineLog", back_populates="owner", cascade="all, delete-orphan")
+    color_analyses = relationship("ColorAnalysisRecord", back_populates="owner", cascade="all, delete-orphan")
 
 
 class ClosetItem(Base):
@@ -62,6 +64,7 @@ class Trip(Base):
     season = Column(String(30), nullable=False)
     palette_hexes_json = Column(Text, default="[]")
     notes = Column(Text, nullable=True)
+    day_outfits_json = Column(Text, default="{}")
 
     owner = relationship("User", back_populates="trips")
     packing_list = relationship("TripItem", back_populates="trip", cascade="all, delete-orphan")
@@ -91,3 +94,36 @@ class TimelineLog(Base):
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
     owner = relationship("User", back_populates="timeline_logs")
+
+
+class ColorAnalysisRecord(Base):
+    __tablename__ = "color_analysis_records"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
+
+    # Measured CIELAB / ITA values
+    lab_l = Column(Float, nullable=False)
+    lab_a = Column(Float, nullable=False)
+    lab_b = Column(Float, nullable=False)
+    ita_deg = Column(Float, nullable=False)
+    hue_angle_deg = Column(Float, nullable=False)
+    chroma = Column(Float, nullable=False)
+    contrast_delta_l = Column(Float, nullable=False)
+
+    # Classifications
+    skin_depth = Column(String(30), nullable=False)
+    undertone = Column(String(30), nullable=False)
+    contrast_level = Column(String(20), nullable=False)
+    chroma_level = Column(String(20), nullable=False)
+    season = Column(String(30), nullable=False)
+    sub_season = Column(String(50), nullable=False)
+    confidence = Column(Float, nullable=False)
+
+    # Diagnostic metadata
+    skin_hex = Column(String(16), nullable=False)
+    lighting_warning = Column(Text, default="[]")
+    source = Column(String(30), default="cielab_ita")
+
+    owner = relationship("User", back_populates="color_analyses")

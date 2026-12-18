@@ -2,7 +2,6 @@ import React from 'react';
 import {
   BarChart3,
   Briefcase,
-  Camera,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -14,7 +13,6 @@ import {
   ScanLine,
   Settings,
   Shirt,
-  ShoppingBag,
   Sliders,
   Sparkles,
   X,
@@ -126,19 +124,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
           icon: Layers,
         },
         {
-          label: 'Live Color Matcher',
-          to: '/dashboard/live-color-matcher',
-          icon: Camera,
-        },
-        {
           label: 'Closet Synergy',
           to: '/dashboard/closet-synergy',
           icon: Compass,
-        },
-        {
-          label: 'Smart Shop Scanner',
-          to: '/dashboard/smart-shop-scanner',
-          icon: ShoppingBag,
         },
       ],
     },

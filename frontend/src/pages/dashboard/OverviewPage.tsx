@@ -2,7 +2,6 @@ import React from 'react';
 import {
   ArrowRight,
   Briefcase,
-  Camera,
   Clock,
   Layers,
   Palette,
@@ -86,12 +85,6 @@ export const OverviewPage: React.FC = () => {
       description: 'Overlay garments onto your personal photo',
       icon: Layers,
       to: '/dashboard/virtual-try-on',
-    },
-    {
-      title: 'Live Color Matcher',
-      description: 'Check any fabric swatch against your palette',
-      icon: Camera,
-      to: '/dashboard/live-color-matcher',
     },
   ];
 
