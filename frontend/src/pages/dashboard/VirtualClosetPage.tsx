@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Edit3,
   Eye,
+  LayoutGrid,
   Pipette,
   Plus,
   RefreshCw,
@@ -10,10 +11,12 @@ import {
   Shirt,
   Sparkles,
   Trash2,
+  X,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { ImageUploadBox } from '../../components/ImageUploadBox';
 import { OutfitRack } from '../../components/OutfitRack';
+import { RackView } from '../../components/RackView';
 import {
   ExtractedColorCluster,
   GarmentColorExtractionResponse,
@@ -31,10 +34,7 @@ import {
   OutfitOccasion,
   Season,
 } from '../../types';
-import { apiRequest, getToken } from '../../utils/api';
-
-const viteEnv = (import.meta as { env?: Record<string, string> }).env;
-const API_BASE_URL = (viteEnv?.VITE_API_URL || 'http://127.0.0.1:8000').replace(/\/+$/, '');
+import { API_BASE_URL, apiRequest, apiUpload, getToken } from '../../utils/api';
 
 const ALL_CATEGORIES: ClothingCategory[] = [
   'Tops',
@@ -59,6 +59,13 @@ const ALLOWED_IMAGE_TYPES = new Set([
   'image/png',
   'image/webp',
 ]);
+
+interface CutoutUploadResponse {
+  local_asset_ref: string;
+  is_cutout: boolean;
+  warning?: string | null;
+  media_type: string;
+}
 
 function normalizeHexForInput(raw: string): string {
   const clean = (raw || '').trim().replace('#', '');
@@ -123,6 +130,7 @@ export const VirtualClosetPage: React.FC = () => {
   const {
     user,
     closetItems,
+    outfits,
     addClosetItem,
     updateClosetItem,
     deleteClosetItem,
@@ -141,6 +149,11 @@ export const VirtualClosetPage: React.FC = () => {
   >('All');
   const [selectedColorHex, setSelectedColorHex] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
+
+  // View toggle (Grid stays default) + cutout upload state
+  const [viewMode, setViewMode] = useState<'grid' | 'rack'>('grid');
+  const [savingGarment, setSavingGarment] = useState(false);
+  const [cutoutNotice, setCutoutNotice] = useState<string | null>(null);
 
   // Modal states: Add/Edit, View Details, and Delete Confirmation
   const [formModalOpen, setFormModalOpen] = useState(false);
@@ -400,7 +413,7 @@ export const VirtualClosetPage: React.FC = () => {
     return Array.from(map.entries()).map(([hex, label]) => ({ hex, label }));
   }, [genderEligibleItems]);
 
-  // Filtered garment grid items
+  // Filtered garment grid & rack items
   const filteredItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
 
@@ -468,12 +481,13 @@ export const VirtualClosetPage: React.FC = () => {
   };
 
   const closeFormModal = () => {
+    if (savingGarment) return;
     resetModalExtraction();
     setFormModalOpen(false);
   };
 
-  // Validate and save Add or Edit form
-  const handleSaveGarment = (event: React.FormEvent) => {
+  // Validate, run backend background removal on new/changed uploads, and save
+  const handleSaveGarment = async (event: React.FormEvent) => {
     event.preventDefault();
 
     if (!name.trim()) {
@@ -485,36 +499,99 @@ export const VirtualClosetPage: React.FC = () => {
       return;
     }
 
+    setFormError('');
     const safeCategory =
       isMen && category === 'Dresses' ? 'Outerwear' : category;
     const normalizedHex = normalizeHexForInput(colorHex);
+    const hasAuth = Boolean(getToken());
+    const needsCutoutUpload =
+      hasAuth && (!editingItem || imageUrl !== editingItem.imageUrl);
 
-    if (editingItem) {
-      updateClosetItem(editingItem.id, {
-        name: name.trim(),
-        category: safeCategory,
-        colorName: colorName.trim() || 'Custom Tone',
-        colorHex: normalizedHex,
-        season,
-        occasion,
-        imageUrl,
-        notes: notes.trim() || undefined,
-      });
-    } else {
-      addClosetItem({
-        name: name.trim(),
-        category: safeCategory,
-        colorName: colorName.trim() || 'Custom Tone',
-        colorHex: normalizedHex,
-        season,
-        occasion,
-        imageUrl,
-        gender: isMen ? 'men' : 'women',
-        notes: notes.trim() || undefined,
-      });
+    let localAssetRef: string | null = needsCutoutUpload
+      ? null
+      : editingItem?.localAssetRef ?? null;
+    let isCutout = needsCutoutUpload
+      ? false
+      : editingItem?.isCutout ?? false;
+
+    setSavingGarment(true);
+    try {
+      if (needsCutoutUpload) {
+        try {
+          const file = await imageUrlToUploadFile(imageUrl);
+          const formData = new FormData();
+          formData.append('image', file);
+
+          const cutout = await apiUpload<CutoutUploadResponse>(
+            '/api/closet/cutout',
+            formData
+          );
+          localAssetRef = cutout.local_asset_ref;
+          isCutout = cutout.is_cutout;
+
+          if (!cutout.is_cutout) {
+            const msg =
+              cutout.warning ||
+              "Background couldn't be removed cleanly, so your original photo was saved.";
+            setCutoutNotice(msg);
+            showToast(msg, 'info');
+          } else {
+            setCutoutNotice(null);
+          }
+        } catch (err) {
+          const detail =
+            err instanceof Error ? err.message : 'Cutout service unavailable.';
+          const msg = `Background removal failed (${detail}). Your original photo was kept for this session.`;
+          setCutoutNotice(msg);
+          showToast(msg, 'info');
+        }
+      } else if (!hasAuth && !editingItem) {
+        setCutoutNotice(
+          'Sign in to run automatic background removal and save garments to your account.'
+        );
+      }
+
+      if (editingItem) {
+        updateClosetItem(editingItem.id, {
+          name: name.trim(),
+          category: safeCategory,
+          colorName: colorName.trim() || 'Custom Tone',
+          colorHex: normalizedHex,
+          season,
+          occasion,
+          imageUrl,
+          localAssetRef,
+          isCutout,
+          notes: notes.trim() || undefined,
+        });
+      } else {
+        const saved = await addClosetItem({
+          name: name.trim(),
+          category: safeCategory,
+          colorName: colorName.trim() || 'Custom Tone',
+          colorHex: normalizedHex,
+          season,
+          occasion,
+          imageUrl,
+          gender: isMen ? 'men' : 'women',
+          localAssetRef,
+          isCutout,
+          notes: notes.trim() || undefined,
+        });
+
+        if (hasAuth && !saved) {
+          setFormError(
+            'Could not save this garment to the server. Please try again.'
+          );
+          return;
+        }
+      }
+
+      resetModalExtraction();
+      setFormModalOpen(false);
+    } finally {
+      setSavingGarment(false);
     }
-
-    closeFormModal();
   };
 
   const handleConfirmDelete = () => {
@@ -554,7 +631,7 @@ export const VirtualClosetPage: React.FC = () => {
       {/* 1. Embedded Outfit Rack (My Outfit Rack / My Menswear Rack) */}
       <OutfitRack />
 
-      {/* 2. Virtual Closet Header & Add Button */}
+      {/* 2. Virtual Closet Header, View Toggle & Add Button */}
       <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
         <div>
           <div className="flex items-center gap-2">
@@ -568,11 +645,68 @@ export const VirtualClosetPage: React.FC = () => {
           </p>
         </div>
 
-        <Button type="button" variant="primary" onClick={openAddModal}>
-          <Plus className="h-4 w-4" />
-          Add Garment
-        </Button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          {/* Grid / Rack segmented toggle (Grid stays default) */}
+          <div
+            role="group"
+            aria-label="Closet view mode"
+            className="inline-flex items-center rounded-xl border border-[#DDD5C8] bg-[#F8F6F2] p-0.5 dark:border-[#323238] dark:bg-[#222226]"
+          >
+            <button
+              type="button"
+              aria-pressed={viewMode === 'grid'}
+              onClick={() => setViewMode('grid')}
+              className={`inline-flex items-center gap-1.5 rounded-[10px] px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#252525] dark:focus-visible:ring-[#EEE9F6] ${
+                viewMode === 'grid'
+                  ? 'bg-[#EEE9F6] text-[#252525] dark:bg-[#2E293D] dark:text-[#F5F3EF]'
+                  : 'text-[#666666] hover:text-[#252525] dark:text-[#A1A1AA] dark:hover:text-[#F5F3EF]'
+              }`}
+            >
+              <LayoutGrid className="h-3.5 w-3.5" />
+              Grid
+            </button>
+            <button
+              type="button"
+              aria-pressed={viewMode === 'rack'}
+              onClick={() => setViewMode('rack')}
+              className={`inline-flex items-center gap-1.5 rounded-[10px] px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#252525] dark:focus-visible:ring-[#EEE9F6] ${
+                viewMode === 'rack'
+                  ? 'bg-[#EEE9F6] text-[#252525] dark:bg-[#2E293D] dark:text-[#F5F3EF]'
+                  : 'text-[#666666] hover:text-[#252525] dark:text-[#A1A1AA] dark:hover:text-[#F5F3EF]'
+              }`}
+            >
+              <Shirt className="h-3.5 w-3.5" />
+              Rack
+            </button>
+          </div>
+
+          <Button type="button" variant="primary" onClick={openAddModal}>
+            <Plus className="h-4 w-4" />
+            Add Garment
+          </Button>
+        </div>
       </div>
+
+      {/* Dismissible cutout fallback / demo notice */}
+      {cutoutNotice && (
+        <div
+          role="status"
+          className="flex items-start justify-between gap-3 rounded-xl border border-[#DDD5C8] bg-[#F8F6F2] px-4 py-3 text-xs text-[#252525] dark:border-[#323238] dark:bg-[#222226] dark:text-[#F5F3EF]"
+        >
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#8570B5]" />
+            <span>{cutoutNotice}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setCutoutNotice(null)}
+            aria-label="Dismiss notice"
+            className="rounded-md p-0.5 text-[#858585] hover:text-[#252525] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#252525] dark:hover:text-[#F5F3EF] dark:focus-visible:ring-[#EEE9F6]"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* 3. Season Match & Gap Analysis Panel */}
       <WardrobeGapPanel
@@ -665,7 +799,7 @@ export const VirtualClosetPage: React.FC = () => {
         </div>
       </Card>
 
-      {/* 5. Garment Grid */}
+      {/* 5. Garment Grid or Editorial Rack View */}
       {filteredItems.length === 0 ? (
         <Card className="py-12 text-center">
           <Shirt className="mx-auto h-8 w-8 text-[#8570B5]" />
@@ -699,6 +833,19 @@ export const VirtualClosetPage: React.FC = () => {
             </Button>
           </div>
         </Card>
+      ) : viewMode === 'rack' ? (
+        <RackView
+          items={filteredItems}
+          savedOutfits={outfits}
+          isMen={isMen}
+          scoreMap={itemScoreMap}
+          onTryOn={handleTryOnGarment}
+          onView={(item) => setViewingItem(item)}
+          onEdit={openEditModal}
+          onDelete={(item) => setDeletingItem(item)}
+          onAddToOutfitRack={handleSendToRack}
+          onSwitchToGrid={() => setViewMode('grid')}
+        />
       ) : (
         <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4">
           {filteredItems.map((item) => {
@@ -711,11 +858,21 @@ export const VirtualClosetPage: React.FC = () => {
                 className="flex flex-col overflow-hidden"
               >
                 {/* Image Header */}
-                <div className="relative h-52 w-full overflow-hidden bg-[#E9E1D5] dark:bg-[#18181B]">
+                <div
+                  className={`relative h-52 w-full overflow-hidden ${
+                    item.isCutout
+                      ? 'bg-[#F8F6F2] dark:bg-[#222226]'
+                      : 'bg-[#E9E1D5] dark:bg-[#18181B]'
+                  }`}
+                >
                   <img
                     src={item.imageUrl}
                     alt={item.name}
-                    className="h-full w-full object-cover transition-transform duration-300 hover:scale-105"
+                    className={`h-full w-full transition-transform duration-300 hover:scale-105 ${
+                      item.isCutout
+                        ? 'object-contain p-3 [filter:drop-shadow(0_8px_12px_rgba(37,37,37,0.12))] dark:[filter:drop-shadow(0_10px_16px_rgba(0,0,0,0.48))_drop-shadow(0_0_1px_rgba(248,246,242,0.2))]'
+                        : 'object-cover'
+                    }`}
                   />
                   <div className="absolute left-2.5 top-2.5 flex items-center gap-1.5">
                     <Badge variant="default">{item.category}</Badge>
@@ -855,7 +1012,9 @@ export const VirtualClosetPage: React.FC = () => {
                   ) : (
                     <Pipette className="h-3.5 w-3.5 text-[#8570B5]" />
                   )}
-                  {extractingColors ? 'Extracting Colors...' : 'Auto-Extract Colors'}
+                  {extractingColors
+                    ? 'Extracting Colors...'
+                    : 'Auto-Extract Colors'}
                 </Button>
                 {extractionMethod && (
                   <span className="font-mono text-[10px] text-[#858585]">
@@ -1033,11 +1192,25 @@ export const VirtualClosetPage: React.FC = () => {
           )}
 
           <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="outline" onClick={closeFormModal}>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={savingGarment}
+              onClick={closeFormModal}
+            >
               Cancel
             </Button>
-            <Button type="submit" variant="primary">
-              {editingItem ? 'Save Changes' : 'Add to Closet'}
+            <Button type="submit" variant="primary" disabled={savingGarment}>
+              {savingGarment && (
+                <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+              )}
+              {savingGarment
+                ? hasToken && (!editingItem || imageUrl !== editingItem.imageUrl)
+                  ? 'Preparing Cutout...'
+                  : 'Saving...'
+                : editingItem
+                ? 'Save Changes'
+                : 'Add to Closet'}
             </Button>
           </div>
         </form>
@@ -1056,11 +1229,23 @@ export const VirtualClosetPage: React.FC = () => {
       >
         {viewingItem && (
           <div className="space-y-4">
-            <img
-              src={viewingItem.imageUrl}
-              alt={viewingItem.name}
-              className="h-64 w-full rounded-2xl object-cover"
-            />
+            <div
+              className={`flex h-64 w-full items-center justify-center overflow-hidden rounded-2xl ${
+                viewingItem.isCutout
+                  ? 'bg-[#F8F6F2] p-4 dark:bg-[#222226]'
+                  : 'bg-[#E9E1D5] dark:bg-[#18181B]'
+              }`}
+            >
+              <img
+                src={viewingItem.imageUrl}
+                alt={viewingItem.name}
+                className={`h-full w-full ${
+                  viewingItem.isCutout
+                    ? 'object-contain [filter:drop-shadow(0_12px_18px_rgba(37,37,37,0.16))] dark:[filter:drop-shadow(0_14px_20px_rgba(0,0,0,0.5))_drop-shadow(0_0_1px_rgba(248,246,242,0.22))]'
+                    : 'object-cover'
+                }`}
+              />
+            </div>
 
             <div className="flex flex-wrap items-center gap-2">
               <Badge variant="violet">{viewingItem.season}</Badge>
@@ -1153,7 +1338,11 @@ export const VirtualClosetPage: React.FC = () => {
         open={Boolean(deletingItem)}
         onClose={() => setDeletingItem(null)}
         title="Remove Garment?"
-        subtitle="This removes the item from your current demo Virtual Closet."
+        subtitle={
+          hasToken
+            ? 'This permanently removes the garment and its saved image from your account.'
+            : 'This removes the item from your current demo Virtual Closet.'
+        }
         size="sm"
       >
         {deletingItem && (
