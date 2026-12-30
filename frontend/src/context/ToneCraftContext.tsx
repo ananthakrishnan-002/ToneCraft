@@ -1,4 +1,11 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import {
   DEFAULT_MEN_USER,
   DEFAULT_WOMEN_USER,
@@ -23,7 +30,7 @@ import {
   Undertone,
   UserProfile,
 } from '../types';
-import { apiRequest, getToken, saveToken } from '../utils/api';
+import { apiFetchBlob, apiRequest, getToken, saveToken } from '../utils/api';
 
 export interface TryOnGarment {
   name: string;
@@ -31,68 +38,22 @@ export interface TryOnGarment {
   colorHex?: string;
 }
 
-const DB_NAME = 'tonecraft_local_media_vault';
-const STORE_NAME = 'garment_blobs';
+const SERVER_ASSET_PREFIX = 'server:closet/';
 
-function openLocalVault(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, 1);
-    req.onupgradeneeded = () => {
-      if (!req.result.objectStoreNames.contains(STORE_NAME)) {
-        req.result.createObjectStore(STORE_NAME);
-      }
-    };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-  });
+function isServerAssetRef(ref?: string | null): ref is string {
+  return Boolean(ref && ref.startsWith(SERVER_ASSET_PREFIX));
 }
 
-async function saveLocalAssetBlob(refId: string, imageUrl: string): Promise<void> {
-  if (!imageUrl.startsWith('blob:') && !imageUrl.startsWith('data:')) return;
-  try {
-    const response = await fetch(imageUrl);
-    const blob = await response.blob();
-    const db = await openLocalVault();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      tx.objectStore(STORE_NAME).put(blob, refId);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
-  } catch {
-    // Ignore storage errors if browser restricts IndexedDB
-  }
+function isServerCutoutRef(ref?: string | null): boolean {
+  return Boolean(isServerAssetRef(ref) && ref.includes('__cut.webp'));
 }
 
-async function loadLocalAssetUrl(refId?: string | null): Promise<string | null> {
-  if (!refId) return null;
-  try {
-    const db = await openLocalVault();
-    const blob = await new Promise<Blob | undefined>((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readonly');
-      const req = tx.objectStore(STORE_NAME).get(refId);
-      req.onsuccess = () => resolve(req.result as Blob | undefined);
-      req.onerror = () => reject(req.error);
-    });
-    return blob ? URL.createObjectURL(blob) : null;
-  } catch {
-    return null;
-  }
-}
-
-async function deleteLocalAssetBlob(refId?: string): Promise<void> {
-  if (!refId) return;
-  try {
-    const db = await openLocalVault();
-    const tx = db.transaction(STORE_NAME, 'readwrite');
-    tx.objectStore(STORE_NAME).delete(refId);
-  } catch {
-    // Ignore cleanup errors
-  }
+function buildAssetCacheKey(itemId: string | number, ref: string): string {
+  return `${itemId}:${ref}`;
 }
 
 function buildColorSwatchDataUrl(hex: string): string {
-  const safeHex = hex.startsWith('#') ? hex : '#8570B5';
+  const safeHex = /^#[0-9A-Fa-f]{3,8}$/.test(hex) ? hex : '#8570B5';
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="320"><rect width="100%" height="100%" fill="${safeHex}"/></svg>`;
   return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
 }
@@ -186,7 +147,9 @@ interface ToneCraftContextValue {
   removeRackItem: (id: string) => void;
 
   closetItems: ClosetItem[];
-  addClosetItem: (item: Omit<ClosetItem, 'id' | 'wearCount'>) => void;
+  addClosetItem: (
+    item: Omit<ClosetItem, 'id' | 'wearCount'>
+  ) => Promise<ClosetItem | null>;
   updateClosetItem: (id: string, updates: Partial<ClosetItem>) => void;
   deleteClosetItem: (id: string) => void;
 
@@ -203,7 +166,13 @@ interface ToneCraftContextValue {
     updates: Partial<
       Pick<
         TripPlan,
-        'destination' | 'dates' | 'startDate' | 'endDate' | 'climate' | 'notes' | 'dayOutfits'
+        | 'destination'
+        | 'dates'
+        | 'startDate'
+        | 'endDate'
+        | 'climate'
+        | 'notes'
+        | 'dayOutfits'
       >
     >
   ) => Promise<boolean>;
@@ -223,7 +192,10 @@ const ToneCraftContext = createContext<ToneCraftContextValue | undefined>(
   undefined
 );
 
-function mapBackendUser(apiUser: BackendUser, overrideGender?: Gender): UserProfile {
+function mapBackendUser(
+  apiUser: BackendUser,
+  overrideGender?: Gender
+): UserProfile {
   const activeGender = overrideGender || apiUser.gender || 'women';
   const base = activeGender === 'men' ? DEFAULT_MEN_USER : DEFAULT_WOMEN_USER;
   return {
@@ -260,6 +232,70 @@ export const ToneCraftProvider: React.FC<{ children: React.ReactNode }> = ({
   const [darkMode, setDarkMode] = useState<boolean>(false);
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
+  // RAM-only cache for authenticated garment blob URLs (never stored in IndexedDB)
+    const assetUrlCacheRef = useRef<Map<string, string>>(new Map());
+
+  const clearAssetCache = useCallback(() => {
+    for (const url of assetUrlCacheRef.current.values()) {
+      URL.revokeObjectURL(url);
+    }
+    assetUrlCacheRef.current.clear();
+  }, []);
+
+  const revokeAssetForItem = useCallback(
+    (itemId: string, ref?: string | null) => {
+      if (ref) {
+        const key = buildAssetCacheKey(itemId, ref);
+        const existing = assetUrlCacheRef.current.get(key);
+        if (existing) {
+          URL.revokeObjectURL(existing);
+          assetUrlCacheRef.current.delete(key);
+        }
+        return;
+      }
+      const prefix = `${itemId}:`;
+      for (const [key, url] of assetUrlCacheRef.current.entries()) {
+        if (key.startsWith(prefix)) {
+          URL.revokeObjectURL(url);
+          assetUrlCacheRef.current.delete(key);
+        }
+      }
+    },
+    []
+  );
+
+  const fetchServerAssetUrl = useCallback(
+    async (
+      itemId: number,
+      localAssetRef?: string | null
+    ): Promise<string | null> => {
+      const requestToken = getToken();
+      if (!isServerAssetRef(localAssetRef) || !requestToken) return null;
+
+      const cacheKey = buildAssetCacheKey(itemId, localAssetRef);
+      const cached = assetUrlCacheRef.current.get(cacheKey);
+      if (cached) return cached;
+
+      try {
+        const blob = await apiFetchBlob(`/api/closet/assets/${itemId}`);
+        // Avoid caching an image if the session logged out or switched mid-request
+        if (getToken() !== requestToken) return null;
+        const objectUrl = URL.createObjectURL(blob);
+        assetUrlCacheRef.current.set(cacheKey, objectUrl);
+        return objectUrl;
+      } catch {
+        return null;
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    return () => {
+      clearAssetCache();
+    };
+  }, [clearAssetCache]);
+
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
   }, [darkMode]);
@@ -279,18 +315,24 @@ export const ToneCraftProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const dismissToast = () => setToast(null);
 
-  const syncStudioFromBackend = async (profileSeason: Season, profileGender: Gender) => {
-    const [apiCloset, apiOutfits, apiTrips, apiTimeline] = await Promise.all([
-      apiRequest<BackendClosetItem[]>('/api/closet'),
-      apiRequest<BackendOutfit[]>('/api/outfits'),
-      apiRequest<BackendTrip[]>('/api/trips'),
-      apiRequest<BackendTimeline[]>('/api/timeline'),
-    ]);
+  const syncStudioFromBackend = useCallback(
+    async (profileSeason: Season, profileGender: Gender) => {
+      const [apiCloset, apiOutfits, apiTrips, apiTimeline] = await Promise.all([
+        apiRequest<BackendClosetItem[]>('/api/closet'),
+        apiRequest<BackendOutfit[]>('/api/outfits'),
+        apiRequest<BackendTrip[]>('/api/trips'),
+        apiRequest<BackendTimeline[]>('/api/timeline'),
+      ]);
 
-    if (apiCloset.length > 0) {
+      const activeCacheKeys = new Set<string>();
       const hydratedCloset: ClosetItem[] = await Promise.all(
         apiCloset.map(async (item) => {
-          const localUrl = await loadLocalAssetUrl(item.local_asset_ref);
+          const ref = item.local_asset_ref ?? null;
+          if (isServerAssetRef(ref)) {
+            activeCacheKeys.add(buildAssetCacheKey(item.id, ref));
+          }
+          const serverUrl = await fetchServerAssetUrl(item.id, ref);
+          const hasImage = Boolean(serverUrl);
           return {
             id: String(item.id),
             name: item.name,
@@ -300,68 +342,88 @@ export const ToneCraftProvider: React.FC<{ children: React.ReactNode }> = ({
             season: profileSeason,
             occasion: (item.occasion || 'Casual') as ClosetItem['occasion'],
             gender: (item.gender || profileGender) as ClosetItem['gender'],
-            imageUrl: localUrl || buildColorSwatchDataUrl(item.color_hex),
+            imageUrl: serverUrl || buildColorSwatchDataUrl(item.color_hex),
             wearCount: 1,
+            localAssetRef: ref,
+            isCutout: hasImage && isServerCutoutRef(ref),
           };
         })
       );
+
+      // Revoke stale object URLs for deleted or replaced items
+      for (const [key, url] of assetUrlCacheRef.current.entries()) {
+        if (!activeCacheKeys.has(key)) {
+          URL.revokeObjectURL(url);
+          assetUrlCacheRef.current.delete(key);
+        }
+      }
+
       setClosetItems(hydratedCloset);
-    }
 
-    if (apiOutfits.length > 0) {
-      setOutfits(
-        apiOutfits.map((o) => ({
-          id: String(o.id),
-          name: o.name,
-          occasion: (o.occasion || 'Casual') as Outfit['occasion'],
-          season: profileSeason,
-          gender: profileGender,
-          items: o.item_ids.map((id) => `Garment #${id}`),
-          paletteHexes: SEASON_PROFILES[profileSeason].recommendedColors
-            .slice(0, 3)
-            .map((c) => c.hex),
-          harmonyScore: o.harmony_score,
-          saved: true,
-          previewImageUrl:
-            profileGender === 'men'
-              ? STUDIO_IMAGES.menPortrait
-              : STUDIO_IMAGES.womenPortrait,
-        }))
+      const closetNameById = new Map<string, string>(
+        hydratedCloset.map((item) => [item.id, item.name])
       );
-    }
 
-    setTrips(
-      apiTrips.map((t) => {
-        const parts = t.dates.split(/\s+to\s+|\s+[\u2013\u2014-]\s+/);
-        const startPart = parts[0]?.trim() || t.dates;
-        const endPart = parts[1]?.trim() || startPart;
-        return {
-          id: String(t.id),
-          destination: t.destination,
-          startDate: startPart,
-          endDate: endPart,
-          dates: t.dates,
-          climate: t.climate,
-          season: (t.season as Season) || profileSeason,
-          paletteHexes: Array.isArray(t.palette_hexes) ? t.palette_hexes : [],
-          notes: t.notes || undefined,
-          dayOutfits:
-            t.day_outfits && typeof t.day_outfits === 'object'
-              ? (t.day_outfits as Record<string, unknown[]>)
-              : {},
-          activities: t.notes ? [t.notes] : ['Capsule Travel'],
-          items: t.packing_list.map((p) => ({
-            id: String(p.id),
-            name: p.name,
-            category: p.category as ClosetItem['category'],
-            colorHex: p.color_hex,
-            packed: p.packed,
-          })),
-        };
-      })
-    );
+      setOutfits(
+        apiOutfits.map((o) => {
+          const rawIds = Array.isArray(o.item_ids) ? o.item_ids : [];
+          const strIds = rawIds.map(String);
+          return {
+            id: String(o.id),
+            name: o.name,
+            occasion: (o.occasion || 'Casual') as Outfit['occasion'],
+            season: profileSeason,
+            gender: profileGender,
+            itemIds: strIds,
+            items: strIds.map(
+              (id) => closetNameById.get(id) || `Garment #${id}`
+            ),
+            paletteHexes: SEASON_PROFILES[profileSeason].recommendedColors
+              .slice(0, 3)
+              .map((c) => c.hex),
+            harmonyScore: o.harmony_score,
+            saved: true,
+            previewImageUrl:
+              profileGender === 'men'
+                ? STUDIO_IMAGES.menPortrait
+                : STUDIO_IMAGES.womenPortrait,
+          };
+        })
+      );
 
-    if (apiTimeline.length > 0) {
+      setTrips(
+        apiTrips.map((t) => {
+          const parts = t.dates.split(/\s+to\s+|\s+[\u2013\u2014-]\s+/);
+          const startPart = parts[0]?.trim() || t.dates;
+          const endPart = parts[1]?.trim() || startPart;
+          return {
+            id: String(t.id),
+            destination: t.destination,
+            startDate: startPart,
+            endDate: endPart,
+            dates: t.dates,
+            climate: t.climate,
+            season: (t.season as Season) || profileSeason,
+            paletteHexes: Array.isArray(t.palette_hexes)
+              ? t.palette_hexes
+              : [],
+            notes: t.notes || undefined,
+            dayOutfits:
+              t.day_outfits && typeof t.day_outfits === 'object'
+                ? (t.day_outfits as Record<string, unknown[]>)
+                : {},
+            activities: t.notes ? [t.notes] : ['Capsule Travel'],
+            items: t.packing_list.map((p) => ({
+              id: String(p.id),
+              name: p.name,
+              category: p.category as ClosetItem['category'],
+              colorHex: p.color_hex,
+              packed: p.packed,
+            })),
+          };
+        })
+      );
+
       setTimeline(
         apiTimeline.map((log) => ({
           id: String(log.id),
@@ -373,8 +435,9 @@ export const ToneCraftProvider: React.FC<{ children: React.ReactNode }> = ({
           accentHex: '#8570B5',
         }))
       );
-    }
-  };
+    },
+    [fetchServerAssetUrl]
+  );
 
   useEffect(() => {
     const token = getToken();
@@ -389,9 +452,10 @@ export const ToneCraftProvider: React.FC<{ children: React.ReactNode }> = ({
         await syncStudioFromBackend(mapped.season, mapped.gender);
       } catch {
         saveToken(null);
+        clearAssetCache();
       }
     })();
-  }, []);
+  }, [syncStudioFromBackend, clearAssetCache]);
 
   const addTimelineEvent = (event: Omit<TimelineItem, 'id' | 'date'>) => {
     const today = new Date().toISOString().slice(0, 10);
@@ -422,6 +486,7 @@ export const ToneCraftProvider: React.FC<{ children: React.ReactNode }> = ({
       body: JSON.stringify({ email: email.trim(), password }),
     });
 
+    clearAssetCache();
     saveToken(response.access_token);
     const mapped = mapBackendUser(response.user, gender);
     setUser(mapped);
@@ -436,7 +501,9 @@ export const ToneCraftProvider: React.FC<{ children: React.ReactNode }> = ({
 
     await syncStudioFromBackend(mapped.season, mapped.gender);
     showToast(
-      `Welcome back, ${mapped.name} (${gender === 'men' ? 'Menswear' : 'Womenswear'} Studio)`
+      `Welcome back, ${mapped.name} (${
+        gender === 'men' ? 'Menswear' : 'Womenswear'
+      } Studio)`
     );
   };
 
@@ -446,24 +513,30 @@ export const ToneCraftProvider: React.FC<{ children: React.ReactNode }> = ({
     password: string,
     gender: Gender
   ) => {
-    const response = await apiRequest<BackendAuthResponse>('/api/auth/register', {
-      method: 'POST',
-      body: JSON.stringify({
-        name: name.trim(),
-        email: email.trim(),
-        password,
-        gender,
-      }),
-    });
+    const response = await apiRequest<BackendAuthResponse>(
+      '/api/auth/register',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: name.trim(),
+          email: email.trim(),
+          password,
+          gender,
+        }),
+      }
+    );
 
+    clearAssetCache();
     saveToken(response.access_token);
     const mapped = mapBackendUser(response.user, gender);
     setUser(mapped);
     setIsAuthenticated(true);
+    await syncStudioFromBackend(mapped.season, mapped.gender);
     showToast(`Account created! Welcome to ToneCraft, ${mapped.name}`);
   };
 
   const enterDemoSession = (email: string, gender: Gender, name?: string) => {
+    clearAssetCache();
     saveToken(null);
     const baseProfile =
       gender === 'men' ? DEFAULT_MEN_USER : DEFAULT_WOMEN_USER;
@@ -481,12 +554,27 @@ export const ToneCraftProvider: React.FC<{ children: React.ReactNode }> = ({
       name: formattedName,
       gender,
     });
+    setClosetItems(INITIAL_CLOSET_ITEMS);
+    setOutfits(INITIAL_OUTFITS);
+    setTrips(INITIAL_TRIPS);
+    setTimeline(INITIAL_TIMELINE);
     setIsAuthenticated(true);
-    showToast(`Entered offline demo (${gender === 'men' ? 'Menswear' : 'Womenswear'} Studio)`, 'info');
+    showToast(
+      `Entered offline demo (${
+        gender === 'men' ? 'Menswear' : 'Womenswear'
+      } Studio)`,
+      'info'
+    );
   };
 
   const logoutUser = () => {
+    clearAssetCache();
     saveToken(null);
+    setClosetItems([]);
+    setOutfits([]);
+    setTrips([]);
+    setTimeline([]);
+    setActiveTryOnGarment(null);
     setIsAuthenticated(false);
     showToast('Signed out of session.', 'info');
   };
@@ -529,9 +617,11 @@ export const ToneCraftProvider: React.FC<{ children: React.ReactNode }> = ({
       if (updates.name !== undefined) payload.name = updates.name;
       if (updates.gender !== undefined) payload.gender = updates.gender;
       if (updates.season !== undefined) payload.season = updates.season;
-      if (updates.subSeason !== undefined) payload.sub_season = updates.subSeason;
+      if (updates.subSeason !== undefined)
+        payload.sub_season = updates.subSeason;
       if (updates.undertone !== undefined) payload.undertone = updates.undertone;
-      if (updates.avatarUrl !== undefined) payload.avatar_url = updates.avatarUrl;
+      if (updates.avatarUrl !== undefined)
+        payload.avatar_url = updates.avatarUrl;
 
       apiRequest('/api/auth/me', {
         method: 'PATCH',
@@ -638,37 +728,62 @@ export const ToneCraftProvider: React.FC<{ children: React.ReactNode }> = ({
     showToast('Removed item from rack', 'info');
   };
 
-  const addClosetItem = (item: Omit<ClosetItem, 'id' | 'wearCount'>) => {
-    const localRef = `local-garment-${Date.now()}`;
+  const addClosetItem = async (
+    item: Omit<ClosetItem, 'id' | 'wearCount'>
+  ): Promise<ClosetItem | null> => {
     const tempId = `closet-${Date.now()}`;
+    const assetRef = item.localAssetRef ?? null;
 
-    const newItem: ClosetItem = {
+    const optimisticItem: ClosetItem = {
       ...item,
       id: tempId,
       wearCount: 1,
+      localAssetRef: assetRef,
+      isCutout: item.isCutout ?? isServerCutoutRef(assetRef),
     };
 
-    setClosetItems((prev) => [newItem, ...prev]);
-    saveLocalAssetBlob(localRef, item.imageUrl);
+    setClosetItems((prev) => [optimisticItem, ...prev]);
+
+    let finalItem = optimisticItem;
 
     if (getToken()) {
-      apiRequest<BackendClosetItem>('/api/closet', {
-        method: 'POST',
-        body: JSON.stringify({
-          name: item.name,
-          category: item.category,
-          color_hex: item.colorHex,
-          occasion: item.occasion,
-          gender: user.gender,
-          local_asset_ref: localRef,
-        }),
-      })
-        .then((saved) => {
-          setClosetItems((prev) =>
-            prev.map((c) => (c.id === tempId ? { ...c, id: String(saved.id) } : c))
-          );
-        })
-        .catch(() => {});
+      try {
+        const saved = await apiRequest<BackendClosetItem>('/api/closet', {
+          method: 'POST',
+          body: JSON.stringify({
+            name: item.name,
+            category: item.category,
+            color_hex: item.colorHex,
+            occasion: item.occasion,
+            gender: user.gender,
+            local_asset_ref: assetRef,
+          }),
+        });
+
+        const savedRef = saved.local_asset_ref ?? null;
+        const serverUrl = await fetchServerAssetUrl(saved.id, savedRef);
+
+        finalItem = {
+          ...optimisticItem,
+          id: String(saved.id),
+          localAssetRef: savedRef,
+          imageUrl: serverUrl || optimisticItem.imageUrl,
+          isCutout: Boolean(serverUrl) && isServerCutoutRef(savedRef),
+        };
+
+        setClosetItems((prev) =>
+          prev.map((c) => (c.id === tempId ? finalItem : c))
+        );
+      } catch (err) {
+        setClosetItems((prev) => prev.filter((c) => c.id !== tempId));
+        showToast(
+          err instanceof Error
+            ? err.message
+            : 'Could not save garment to SQLite.',
+          'error'
+        );
+        return null;
+      }
     }
 
     addTimelineEvent({
@@ -679,6 +794,7 @@ export const ToneCraftProvider: React.FC<{ children: React.ReactNode }> = ({
       accentHex: item.colorHex,
     });
     showToast(`Added "${item.name}" to Virtual Closet`);
+    return finalItem;
   };
 
   const updateClosetItem = (id: string, updates: Partial<ClosetItem>) => {
@@ -689,13 +805,32 @@ export const ToneCraftProvider: React.FC<{ children: React.ReactNode }> = ({
   };
 
   const deleteClosetItem = (id: string) => {
+    const removed = closetItems.find((item) => item.id === id);
     setClosetItems((prev) => prev.filter((item) => item.id !== id));
-    deleteLocalAssetBlob(`local-garment-${id}`);
 
     if (getToken() && /^\d+$/.test(id)) {
-      apiRequest(`/api/closet/${id}`, { method: 'DELETE' }).catch(() => {});
+      apiRequest(`/api/closet/${id}`, { method: 'DELETE' })
+        .then(() => {
+          revokeAssetForItem(id, removed?.localAssetRef);
+          showToast('Removed garment from Virtual Closet', 'info');
+        })
+        .catch((err) => {
+          if (removed) {
+            setClosetItems((prev) =>
+              prev.some((c) => c.id === id) ? prev : [removed, ...prev]
+            );
+          }
+          showToast(
+            err instanceof Error
+              ? err.message
+              : 'Could not remove garment from server.',
+            'error'
+          );
+        });
+      return;
     }
 
+    revokeAssetForItem(id, removed?.localAssetRef);
     showToast('Removed garment from Virtual Closet', 'info');
   };
 
@@ -716,18 +851,32 @@ export const ToneCraftProvider: React.FC<{ children: React.ReactNode }> = ({
     setOutfits((prev) => [created, ...prev]);
 
     if (getToken()) {
+      const numericItemIds = (outfit.itemIds ?? [])
+        .filter((itemId) => /^\d+$/.test(itemId))
+        .map((itemId) => Number(itemId));
+
       apiRequest<BackendOutfit>('/api/outfits', {
         method: 'POST',
         body: JSON.stringify({
           name: outfit.name,
           occasion: outfit.occasion,
-          item_ids: [],
+          item_ids: numericItemIds,
           harmony_score: outfit.harmonyScore,
         }),
       })
         .then((saved) => {
           setOutfits((prev) =>
-            prev.map((o) => (o.id === tempId ? { ...o, id: String(saved.id) } : o))
+            prev.map((o) =>
+              o.id === tempId
+                ? {
+                    ...o,
+                    id: String(saved.id),
+                    itemIds: Array.isArray(saved.item_ids)
+                      ? saved.item_ids.map(String)
+                      : o.itemIds,
+                  }
+                : o
+            )
           );
         })
         .catch(() => {});
@@ -743,7 +892,9 @@ export const ToneCraftProvider: React.FC<{ children: React.ReactNode }> = ({
     showToast(`Saved "${outfit.name}" to your lookbook`);
   };
 
-  const addTrip = async (trip: Omit<TripPlan, 'id'>): Promise<TripPlan | null> => {
+  const addTrip = async (
+    trip: Omit<TripPlan, 'id'>
+  ): Promise<TripPlan | null> => {
     const safeItems = Array.isArray(trip.items) ? trip.items : [];
     const safeActivities =
       Array.isArray(trip.activities) && trip.activities.length > 0
@@ -783,7 +934,9 @@ export const ToneCraftProvider: React.FC<{ children: React.ReactNode }> = ({
           dates: saved.dates,
           climate: saved.climate,
           season: (saved.season as Season) || user.season,
-          paletteHexes: Array.isArray(saved.palette_hexes) ? saved.palette_hexes : [],
+          paletteHexes: Array.isArray(saved.palette_hexes)
+            ? saved.palette_hexes
+            : [],
           notes: saved.notes || undefined,
           dayOutfits:
             saved.day_outfits && typeof saved.day_outfits === 'object'
@@ -810,7 +963,10 @@ export const ToneCraftProvider: React.FC<{ children: React.ReactNode }> = ({
         showToast(`Saved trip plan for ${mapped.destination}`);
         return mapped;
       } catch (err) {
-        const message = err instanceof Error ? err.message : 'Failed to save trip to database.';
+        const message =
+          err instanceof Error
+            ? err.message
+            : 'Failed to save trip to database.';
         showToast(message, 'error');
         return null;
       }
@@ -831,7 +987,10 @@ export const ToneCraftProvider: React.FC<{ children: React.ReactNode }> = ({
       badge: 'Trip Plan',
       accentHex: '#8570B5',
     });
-    showToast(`Created trip plan for ${trip.destination} (demo mode ? sign in to save permanently)`, 'info');
+    showToast(
+      `Created trip plan for ${trip.destination} (demo mode — sign in to save permanently)`,
+      'info'
+    );
     return created;
   };
 
@@ -840,11 +999,16 @@ export const ToneCraftProvider: React.FC<{ children: React.ReactNode }> = ({
     updates: Partial<
       Pick<
         TripPlan,
-        'destination' | 'dates' | 'startDate' | 'endDate' | 'climate' | 'notes' | 'dayOutfits'
+        | 'destination'
+        | 'dates'
+        | 'startDate'
+        | 'endDate'
+        | 'climate'
+        | 'notes'
+        | 'dayOutfits'
       >
     >
   ): Promise<boolean> => {
-    // Optimistically update context so rapid edits never revert newer state
     let previousTrip: TripPlan | undefined;
     setTrips((prev) =>
       prev.map((t) => {
@@ -859,11 +1023,13 @@ export const ToneCraftProvider: React.FC<{ children: React.ReactNode }> = ({
 
     if (token && isBackendId) {
       const payload: Record<string, unknown> = {};
-      if (updates.destination !== undefined) payload.destination = updates.destination;
+      if (updates.destination !== undefined)
+        payload.destination = updates.destination;
       if (updates.dates !== undefined) payload.dates = updates.dates;
       if (updates.climate !== undefined) payload.climate = updates.climate;
       if (updates.notes !== undefined) payload.notes = updates.notes;
-      if (updates.dayOutfits !== undefined) payload.day_outfits = updates.dayOutfits;
+      if (updates.dayOutfits !== undefined)
+        payload.day_outfits = updates.dayOutfits;
 
       try {
         await apiRequest(`/api/trips/${tripId}`, {
@@ -872,9 +1038,12 @@ export const ToneCraftProvider: React.FC<{ children: React.ReactNode }> = ({
         });
       } catch (err) {
         if (previousTrip) {
-          setTrips((prev) => prev.map((t) => (t.id === tripId ? previousTrip! : t)));
+          setTrips((prev) =>
+            prev.map((t) => (t.id === tripId ? previousTrip! : t))
+          );
         }
-        const message = err instanceof Error ? err.message : 'Failed to save trip update.';
+        const message =
+          err instanceof Error ? err.message : 'Failed to save trip update.';
         showToast(message, 'error');
         return false;
       }
@@ -893,7 +1062,8 @@ export const ToneCraftProvider: React.FC<{ children: React.ReactNode }> = ({
           method: 'DELETE',
         });
       } catch (err) {
-        const message = err instanceof Error ? err.message : 'Failed to delete trip.';
+        const message =
+          err instanceof Error ? err.message : 'Failed to delete trip.';
         showToast(message, 'error');
         return false;
       }
@@ -985,4 +1155,3 @@ export function useToneCraft(): ToneCraftContextValue {
   }
   return context;
 }
-

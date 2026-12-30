@@ -1,5 +1,7 @@
 const viteEnv = (import.meta as { env?: Record<string, string> }).env;
-const API_BASE_URL = (viteEnv?.VITE_API_URL || 'http://127.0.0.1:8000').replace(/\/+$/, '');
+export const API_BASE_URL = (
+  viteEnv?.VITE_API_URL || 'http://127.0.0.1:8000'
+).replace(/\/+$/, '');
 
 const TOKEN_KEY = 'tonecraft_access_token';
 
@@ -20,14 +22,17 @@ export async function apiRequest<T>(
   options: RequestInit = {}
 ): Promise<T> {
   const token = getToken();
+  const isFormData = options.body instanceof FormData;
+  const headers = new Headers(options.headers);
 
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    ...(options.headers as Record<string, string>),
-  };
+  if (isFormData) {
+    headers.delete('Content-Type');
+  } else if (!headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
 
   if (token) {
-    headers['Authorization'] = `Bearer ${token}`;
+    headers.set('Authorization', `Bearer ${token}`);
   }
 
   const response = await fetch(`${API_BASE_URL}${path}`, {
@@ -46,4 +51,29 @@ export async function apiRequest<T>(
   }
 
   return data as T;
+}
+
+export async function apiUpload<T>(path: string, formData: FormData): Promise<T> {
+  return apiRequest<T>(path, {
+    method: 'POST',
+    body: formData,
+  });
+}
+
+export async function apiFetchBlob(path: string): Promise<Blob> {
+  const token = getToken();
+  const headers = new Headers();
+
+  if (token) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+
+  const response = await fetch(`${API_BASE_URL}${path}`, { headers });
+
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    throw new Error(data.detail || `Asset fetch failed (${response.status}).`);
+  }
+
+  return response.blob();
 }

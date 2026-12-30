@@ -34,6 +34,7 @@ const ROUTE_TITLES: Record<string, string> = {
   '/dashboard/trip-planner': 'Trip Planner',
   '/dashboard/style-timeline': 'Style Timeline',
   '/dashboard/analytics': 'Wardrobe Analytics',
+  '/dashboard/face-grooming': 'Face Grooming',
   '/dashboard/settings': 'Studio Settings',
 };
 
@@ -84,6 +85,7 @@ export const Topbar: React.FC<TopbarProps> = ({ onOpenMobile }) => {
       { label: 'Trip Planner', path: '/dashboard/trip-planner' },
       { label: 'Style Timeline', path: '/dashboard/style-timeline' },
       { label: 'Wardrobe Analytics', path: '/dashboard/analytics' },
+      { label: 'Face Grooming', path: '/dashboard/face-grooming' },
       { label: 'Studio Settings', path: '/dashboard/settings' },
     ];
   }, [user.gender]);
@@ -185,35 +187,35 @@ export const Topbar: React.FC<TopbarProps> = ({ onOpenMobile }) => {
 
           {/* Clickable Women / Men Pill Switcher */}
           {(user.gender as string) !== 'men' && (
-<div
-            role="group"
-            aria-label="Wardrobe track switcher"
-            className="inline-flex items-center rounded-xl border border-[#DDD5C8] bg-white p-0.5 dark:border-[#383840] dark:bg-[#252529]"
-          >
-            <button
-              type="button"
-              onClick={() => handleGenderChange('women')}
-              className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
-                user.gender === 'women'
-                  ? 'bg-[#8570B5] text-white'
-                  : 'text-[#666666] hover:text-[#252525] dark:text-[#A1A1AA] dark:hover:text-white'
-              }`}
+            <div
+              role="group"
+              aria-label="Wardrobe track switcher"
+              className="inline-flex items-center rounded-xl border border-[#DDD5C8] bg-white p-0.5 dark:border-[#383840] dark:bg-[#252529]"
             >
-              Women
-            </button>
-            <button
-              type="button"
-              onClick={() => handleGenderChange('men')}
-              className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
-                user.gender === 'men'
-                  ? 'bg-[#8570B5] text-white'
-                  : 'text-[#666666] hover:text-[#252525] dark:text-[#A1A1AA] dark:hover:text-white'
-              }`}
-            >
-              Men
-            </button>
-          </div>
-)}
+              <button
+                type="button"
+                onClick={() => handleGenderChange('women')}
+                className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+                  user.gender === 'women'
+                    ? 'bg-[#8570B5] text-white'
+                    : 'text-[#666666] hover:text-[#252525] dark:text-[#A1A1AA] dark:hover:text-white'
+                }`}
+              >
+                Women
+              </button>
+              <button
+                type="button"
+                onClick={() => handleGenderChange('men')}
+                className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+                  user.gender === 'men'
+                    ? 'bg-[#8570B5] text-white'
+                    : 'text-[#666666] hover:text-[#252525] dark:text-[#A1A1AA] dark:hover:text-white'
+                }`}
+              >
+                Men
+              </button>
+            </div>
+          )}
 
           {/* Dark / Light Mode Toggle */}
           <button

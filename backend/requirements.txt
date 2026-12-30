@@ -4,3 +4,6 @@ sqlalchemy==2.0.36
 pydantic[email]==2.10.4
 bcrypt==4.2.1
 PyJWT==2.10.1
+rembg[cpu]>=2.0.93
+pillow
+python-multipart

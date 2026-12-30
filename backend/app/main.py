@@ -1,11 +1,10 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from .database import Base, engine
-from .routers import auth, wardrobe
-from .routers import analysis, auth, wardrobe
-# Create all SQLite tables if they do not exist yet
 from sqlalchemy import text
+from .database import Base, engine
+from .routers import analysis, auth, style_profile, tryon, wardrobe
 
+# Create all SQLite tables if they do not exist yet
 Base.metadata.create_all(bind=engine)
 
 
@@ -33,9 +32,14 @@ app.add_middleware(
     allow_origins=[
         "http://localhost:5173",
         "http://127.0.0.1:5173",
+        "http://localhost:5174",
+        "http://127.0.0.1:5174",
         "http://localhost:5175",
         "http://127.0.0.1:5175",
+        "http://localhost:4173",
+        "http://127.0.0.1:4173",
     ],
+    allow_origin_regex=r"^http://(localhost|127\.0\.0\.1)(:\d+)?$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -44,11 +48,10 @@ app.add_middleware(
 app.include_router(auth.router)
 app.include_router(wardrobe.router)
 app.include_router(analysis.router)
+app.include_router(style_profile.router)
+app.include_router(tryon.router)
 
 
 @app.get("/api/health")
 def health_check():
     return {"status": "ok", "service": "ToneCraft Backend"}
-
-from app.routers import tryon
-app.include_router(tryon.router)

@@ -93,7 +93,7 @@ export const MENS_LOOKBOOK_GALLERY = [
     title: 'Terracotta Knit Polo',
     caption: 'Warm earthy undertone accent piece',
     imageUrl:
-      'https://images.unsplash.com/photo-1618886614638-80e7c1039dc8?auto=format&fit=crop&w=900&q=80',
+      'https://images.unsplash.com/photo-1576566588028-4147f3842f27?auto=format&fit=crop&w=900&q=80',
   },
 ];
 
@@ -428,7 +428,7 @@ export const INITIAL_MENS_RACK: RackItem[] = [
     colorName: 'Terracotta Rust',
     colorHex: '#B55B3A',
     imageUrl:
-      'https://images.unsplash.com/photo-1618886614638-80e7c1039dc8?auto=format&fit=crop&w=700&q=80',
+      'https://images.unsplash.com/photo-1576566588028-4147f3842f27?auto=format&fit=crop&w=700&q=80',
     gender: 'men',
     picked: true,
     source: 'curated',
@@ -595,7 +595,7 @@ export const GENDER_SUGGESTIONS: GenderSuggestion[] = [
     season: 'Autumn',
     occasion: 'Casual',
     imageUrl:
-      'https://images.unsplash.com/photo-1618886614638-80e7c1039dc8?auto=format&fit=crop&w=800&q=80',
+      'https://images.unsplash.com/photo-1576566588028-4147f3842f27?auto=format&fit=crop&w=800&q=80',
     stylingNote: 'Rich terracotta adds color near the face without high-gloss shine.',
     matchScore: 95,
   },

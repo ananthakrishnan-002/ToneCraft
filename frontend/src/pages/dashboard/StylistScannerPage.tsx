@@ -4,7 +4,11 @@ import {
   Camera,
   CameraOff,
   CheckCircle2,
+  Crosshair,
+  Minus,
+  Plus,
   RefreshCw,
+  RotateCcw,
   ScanLine,
   Sparkles,
   Upload,
@@ -25,12 +29,24 @@ const SCAN_STAGES = [
 
 const SEASONS: Season[] = ['Spring', 'Summer', 'Autumn', 'Winter'];
 
+const MIN_ZOOM = 0.75;
+const MAX_ZOOM = 2.5;
+const ZOOM_STEP = 0.15;
+
 export const StylistScannerPage: React.FC = () => {
   const { user, updateUserSeason, showToast } = useToneCraft();
 
   // Input source mode: uploaded/sample selfie vs. live browser webcam
   const [inputMode, setInputMode] = useState<'upload' | 'camera'>('upload');
   const [selfieUrl, setSelfieUrl] = useState<string>(user.avatarUrl);
+
+  // Zoom & pan framing state for both webcam and uploaded selfie
+  const [zoom, setZoom] = useState<number>(1);
+  const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [isDragging, setIsDragging] = useState(false);
+
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const dragStartRef = useRef<{ x: number; y: number } | null>(null);
 
   // Webcam stream refs & status
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -43,6 +59,42 @@ export const StylistScannerPage: React.FC = () => {
   const [stageIndex, setStageIndex] = useState(0);
   const [scanCompleted, setScanCompleted] = useState(true);
   const [detectedSeason, setDetectedSeason] = useState<Season>(user.season);
+
+  const clampZoom = (value: number) =>
+    Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Number(value.toFixed(2))));
+
+  // Allow dragging at any zoom level so full-body photos can be shifted down to center the head
+  const clampPan = (nextPan: { x: number; y: number }) => {
+    const rect = stageRef.current?.getBoundingClientRect();
+    const maxX = rect ? rect.width * 0.65 : 260;
+    const maxY = rect ? rect.height * 0.85 : 280;
+    return {
+      x: Math.min(maxX, Math.max(-maxX, nextPan.x)),
+      y: Math.min(maxY, Math.max(-maxY, nextPan.y)),
+    };
+  };
+
+  const centerFace = () => {
+    setPan({ x: 0, y: 0 });
+    dragStartRef.current = null;
+    setIsDragging(false);
+  };
+
+  const resetViewport = () => {
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+    dragStartRef.current = null;
+    setIsDragging(false);
+  };
+
+  const setZoomValue = (value: number) => {
+    const next = clampZoom(value);
+    setZoom(next);
+    setPan((prev) => clampPan(prev));
+  };
+
+  const handleZoomIn = () => setZoomValue(zoom + ZOOM_STEP);
+  const handleZoomOut = () => setZoomValue(zoom - ZOOM_STEP);
 
   // Stop any active camera tracks cleanly
   const stopCamera = () => {
@@ -71,6 +123,7 @@ export const StylistScannerPage: React.FC = () => {
   // Start optional webcam preview
   const handleStartCamera = async () => {
     setCameraError('');
+    resetViewport();
 
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       setCameraError(
@@ -102,19 +155,33 @@ export const StylistScannerPage: React.FC = () => {
     }
   };
 
-  // Capture a still frame from the live webcam into selfieUrl
+  // Capture a still frame from the live webcam into selfieUrl (respecting active zoom & pan)
   const handleCaptureSnapshot = () => {
     const video = videoRef.current;
     if (!video || !cameraActive) return;
 
+    const width = video.videoWidth || 640;
+    const height = video.videoHeight || 480;
     const canvas = document.createElement('canvas');
-    canvas.width = video.videoWidth || 640;
-    canvas.height = video.videoHeight || 480;
+    canvas.width = width;
+    canvas.height = height;
     const ctx = canvas.getContext('2d');
     if (ctx) {
-      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      const stageRect = stageRef.current?.getBoundingClientRect();
+      const scaleX = stageRect && stageRect.width ? width / stageRect.width : 1;
+      const scaleY =
+        stageRect && stageRect.height ? height / stageRect.height : 1;
+
+      ctx.save();
+      ctx.translate(width / 2 + pan.x * scaleX, height / 2 + pan.y * scaleY);
+      ctx.scale(zoom, zoom);
+      ctx.translate(-width / 2, -height / 2);
+      ctx.drawImage(video, 0, 0, width, height);
+      ctx.restore();
+
       const snapshotDataUrl = canvas.toDataURL('image/png');
       setSelfieUrl(snapshotDataUrl);
+      resetViewport();
       stopCamera();
       setInputMode('upload');
       showToast('Selfie frame captured—ready to scan');
@@ -123,6 +190,7 @@ export const StylistScannerPage: React.FC = () => {
 
   const handleSwitchMode = (nextMode: 'upload' | 'camera') => {
     setInputMode(nextMode);
+    resetViewport();
     if (nextMode === 'upload') {
       stopCamera();
     } else {
@@ -165,6 +233,11 @@ export const StylistScannerPage: React.FC = () => {
     }, 1950);
   };
 
+  const canAdjustFrame =
+    (inputMode === 'camera' && cameraActive) ||
+    (inputMode !== 'camera' && Boolean(selfieUrl));
+
+  const isCentered = pan.x === 0 && pan.y === 0;
   const resultProfile = SEASON_PROFILES[detectedSeason];
   const dailyEditPath =
     user.gender === 'men'
@@ -216,17 +289,67 @@ export const StylistScannerPage: React.FC = () => {
             </div>
           </div>
 
-          {/* Interactive Framing Stage with Face Guide Oval */}
-          <div className="relative h-80 w-full overflow-hidden rounded-2xl border border-[#E5DFD5] bg-[#1E1E22] dark:border-[#323238]">
+          {/* Interactive Framing Stage with Drag-to-Center & Face Guide Oval */}
+          <div
+            ref={stageRef}
+            onWheel={(e) => {
+              if (!canAdjustFrame) return;
+              e.preventDefault();
+              setZoomValue(zoom + (e.deltaY < 0 ? 0.1 : -0.1));
+            }}
+            onPointerDown={(e) => {
+              if (!canAdjustFrame) return;
+              e.currentTarget.setPointerCapture(e.pointerId);
+              setIsDragging(true);
+              dragStartRef.current = {
+                x: e.clientX - pan.x,
+                y: e.clientY - pan.y,
+              };
+            }}
+            onPointerMove={(e) => {
+              if (!dragStartRef.current || !canAdjustFrame) return;
+              setPan(
+                clampPan({
+                  x: e.clientX - dragStartRef.current.x,
+                  y: e.clientY - dragStartRef.current.y,
+                })
+              );
+            }}
+            onPointerUp={() => {
+              dragStartRef.current = null;
+              setIsDragging(false);
+            }}
+            onPointerCancel={() => {
+              dragStartRef.current = null;
+              setIsDragging(false);
+            }}
+            className={`relative h-80 w-full touch-none overflow-hidden rounded-2xl border border-[#E5DFD5] bg-[#1E1E22] dark:border-[#323238] ${
+              canAdjustFrame
+                ? isDragging
+                  ? 'cursor-grabbing'
+                  : 'cursor-grab'
+                : ''
+            }`}
+          >
             {inputMode === 'camera' ? (
               cameraActive ? (
-                <video
-                  ref={videoRef}
-                  autoPlay
-                  playsInline
-                  muted
-                  className="h-full w-full -scale-x-100 object-cover"
-                />
+                <div
+                  style={{
+                    transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
+                    transformOrigin: 'center center',
+                  }}
+                  className={`h-full w-full ${
+                    isDragging ? '' : 'transition-transform duration-150 ease-out'
+                  }`}
+                >
+                  <video
+                    ref={videoRef}
+                    autoPlay
+                    playsInline
+                    muted
+                    className="h-full w-full -scale-x-100 object-cover object-top"
+                  />
+                </div>
               ) : (
                 <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center text-white">
                   <CameraOff className="h-8 w-8 text-[#C5B6E8]" />
@@ -247,7 +370,14 @@ export const StylistScannerPage: React.FC = () => {
               <img
                 src={selfieUrl}
                 alt="Selfie framing preview"
-                className="h-full w-full object-cover"
+                draggable={false}
+                style={{
+                  transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
+                  transformOrigin: 'center top',
+                }}
+                className={`h-full w-full select-none object-cover object-top ${
+                  isDragging ? '' : 'transition-transform duration-150 ease-out'
+                }`}
               />
             ) : (
               <div className="flex h-full flex-col items-center justify-center px-6 text-center text-white/80">
@@ -255,15 +385,18 @@ export const StylistScannerPage: React.FC = () => {
               </div>
             )}
 
-            {/* Centered Face Guide Oval Overlay */}
+            {/* Centered Face Guide Oval + Subtle Center Crosshair */}
             <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
               <div
-                className={`h-56 w-44 rounded-[999px] border-2 border-dashed transition-colors ${
+                className={`relative flex h-56 w-44 items-center justify-center rounded-[999px] border-2 border-dashed transition-colors ${
                   isScanning
                     ? 'animate-pulse border-[#C5B6E8] shadow-[0_0_0_9999px_rgba(0,0,0,0.45)]'
                     : 'border-white/80 shadow-[0_0_0_9999px_rgba(0,0,0,0.28)]'
                 }`}
-              />
+              >
+                <span className="h-4 w-px bg-white/35" />
+                <span className="absolute h-px w-4 bg-white/35" />
+              </div>
             </div>
 
             {/* Helper Alignment Pill */}
@@ -271,10 +404,83 @@ export const StylistScannerPage: React.FC = () => {
               <span className="rounded-full bg-black/65 px-3 py-1 text-[11px] font-medium text-white backdrop-blur-xs">
                 {isScanning
                   ? SCAN_STAGES[stageIndex]
+                  : canAdjustFrame
+                  ? 'Drag photo to center face · Scroll or use controls to zoom'
                   : 'Center face inside the oval in even daylight'}
               </span>
             </div>
           </div>
+
+          {/* Zoom In / Zoom Out + Drag-to-Center Bar */}
+          {canAdjustFrame && (
+            <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[#E5DFD5] bg-[#F8F6F2] px-3.5 py-2 text-xs text-[#252525] dark:border-[#323238] dark:bg-[#1E1E22] dark:text-[#F5F3EF]">
+              <div className="flex items-center gap-2">
+                <span className="font-medium text-[#666666] dark:text-[#A1A1AA]">
+                  Framing
+                </span>
+                {!isCentered && (
+                  <button
+                    type="button"
+                    onClick={centerFace}
+                    aria-label="Center face in oval"
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#8570B5]/30 bg-white px-2.5 py-1 font-medium text-[#5F4B8B] transition hover:bg-[#EEE9F6] dark:border-[#9D88CE]/30 dark:bg-[#252529] dark:text-[#C5B6E8]"
+                  >
+                    <Crosshair className="h-3 w-3" />
+                    Center Face
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleZoomOut}
+                  disabled={zoom <= MIN_ZOOM}
+                  aria-label="Zoom out"
+                  className="rounded-lg border border-[#DDD5C8] bg-white p-1.5 text-[#252525] transition hover:bg-[#EEE9F6] disabled:opacity-40 dark:border-[#383840] dark:bg-[#252529] dark:text-[#F5F3EF]"
+                >
+                  <Minus className="h-3.5 w-3.5" />
+                </button>
+
+                <input
+                  type="range"
+                  min={MIN_ZOOM}
+                  max={MAX_ZOOM}
+                  step={0.05}
+                  value={zoom}
+                  onChange={(e) => setZoomValue(parseFloat(e.target.value))}
+                  aria-label="Zoom level"
+                  className="h-1.5 w-24 cursor-pointer accent-[#8570B5] sm:w-28"
+                />
+
+                <button
+                  type="button"
+                  onClick={handleZoomIn}
+                  disabled={zoom >= MAX_ZOOM}
+                  aria-label="Zoom in"
+                  className="rounded-lg border border-[#DDD5C8] bg-white p-1.5 text-[#252525] transition hover:bg-[#EEE9F6] disabled:opacity-40 dark:border-[#383840] dark:bg-[#252529] dark:text-[#F5F3EF]"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                </button>
+
+                <span className="min-w-[3.25rem] rounded-md border border-[#DDD5C8] bg-white px-2 py-0.5 text-center font-semibold text-[#252525] dark:border-[#383840] dark:bg-[#252529] dark:text-[#F5F3EF]">
+                  {Math.round(zoom * 100)}%
+                </span>
+
+                {(zoom !== 1 || !isCentered) && (
+                  <button
+                    type="button"
+                    onClick={resetViewport}
+                    aria-label="Reset zoom and position"
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#8570B5]/25 bg-[#EEE9F6] px-2.5 py-1 font-medium text-[#5F4B8B] transition hover:bg-[#E4DCF4] dark:bg-[#2E293D] dark:text-[#C5B6E8]"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    Reset
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
           {/* Controls below preview */}
           {inputMode === 'camera' && cameraActive ? (
@@ -304,6 +510,7 @@ export const StylistScannerPage: React.FC = () => {
                 onImageChange={(url) => {
                   if (url) {
                     setSelfieUrl(url);
+                    resetViewport();
                     setScanCompleted(false);
                   }
                 }}
@@ -316,7 +523,10 @@ export const StylistScannerPage: React.FC = () => {
                   <span className="text-[#858585]">Demo presets:</span>
                   <button
                     type="button"
-                    onClick={() => setSelfieUrl(STUDIO_IMAGES.womenPortrait)}
+                    onClick={() => {
+                      setSelfieUrl(STUDIO_IMAGES.womenPortrait);
+                      resetViewport();
+                    }}
                     className="font-semibold text-[#8570B5] hover:underline"
                   >
                     Women Portrait
@@ -324,7 +534,10 @@ export const StylistScannerPage: React.FC = () => {
                   <span className="text-[#CCCCCC]">·</span>
                   <button
                     type="button"
-                    onClick={() => setSelfieUrl(STUDIO_IMAGES.menPortrait)}
+                    onClick={() => {
+                      setSelfieUrl(STUDIO_IMAGES.menPortrait);
+                      resetViewport();
+                    }}
                     className="font-semibold text-[#8570B5] hover:underline"
                   >
                     Men Portrait

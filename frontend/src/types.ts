@@ -1,5 +1,3 @@
-// Core domain types for ToneCraft
-
 export type Gender = 'women' | 'men';
 
 export type Season = 'Spring' | 'Summer' | 'Autumn' | 'Winter';
@@ -56,6 +54,8 @@ export interface ClosetItem {
   gender: Gender | 'unisex';
   wearCount: number;
   notes?: string;
+  localAssetRef?: string | null;
+  isCutout?: boolean;
 }
 
 // Item placed on "My Outfit Rack" or "My Menswear Rack" for quick picking & try-on
@@ -97,6 +97,7 @@ export interface Outfit {
   season: Season;
   gender: Gender | 'unisex';
   items: string[];
+  itemIds?: string[];
   paletteHexes: string[];
   harmonyScore: number;
   saved: boolean;

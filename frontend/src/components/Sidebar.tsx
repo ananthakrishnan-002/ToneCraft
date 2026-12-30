@@ -10,6 +10,7 @@ import {
   LayoutDashboard,
   LogOut,
   Palette,
+  ScanFace,
   ScanLine,
   Settings,
   Shirt,
@@ -147,6 +148,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
           label: 'Analytics',
           to: '/dashboard/analytics',
           icon: BarChart3,
+        },
+        {
+          label: 'Face Grooming',
+          to: '/dashboard/face-grooming',
+          icon: ScanFace,
         },
         {
           label: 'Settings',

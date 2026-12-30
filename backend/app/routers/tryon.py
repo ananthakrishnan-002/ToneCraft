@@ -3,7 +3,8 @@ import io
 import os
 import tempfile
 import time
-from typing import Tuple
+import traceback
+from typing import Optional, Tuple
 
 import numpy as np
 from dotenv import load_dotenv
@@ -98,9 +99,40 @@ def local_torso_guided_composite(
     return canvas.convert("RGB")
 
 
+def _fit_for_catvton(img: Image.Image, max_w: int = 576, max_h: int = 768) -> Image.Image:
+    out = img.copy()
+    out.thumbnail((max_w, max_h), Image.Resampling.LANCZOS)
+    w = max(64, (out.width // 8) * 8)
+    h = max(64, (out.height // 8) * 8)
+    if (w, h) != out.size:
+        out = out.resize((w, h), Image.Resampling.LANCZOS)
+    return out
+
+
+def _extract_result_path(obj) -> Optional[str]:
+    if isinstance(obj, str) and obj.strip():
+        return obj
+    if isinstance(obj, dict):
+        for k in ("path", "url", "value", "image"):
+            v = obj.get(k)
+            if isinstance(v, str) and v.strip():
+                return v
+            if isinstance(v, (dict, list)):
+                found = _extract_result_path(v)
+                if found:
+                    return found
+    if isinstance(obj, (list, tuple)):
+        for item in obj:
+            found = _extract_result_path(item)
+            if found:
+                return found
+    return None
+
+
 def run_remote_catvton(
     person_path: str, garment_path: str, category: str, endpoint_url: str
-) -> Tuple[Image.Image, float, float]:
+) -> Tuple[Image.Image, Optional[float], Optional[float]]:
+    import httpx
     from gradio_client import Client, handle_file
 
     cloth_map = {
@@ -109,22 +141,39 @@ def run_remote_catvton(
         "dresses": "overall",
     }
 
-    gradio_user = os.getenv("VTON_GRADIO_USER", "").strip()
-    gradio_pass = os.getenv("VTON_GRADIO_PASS", "").strip()
-    auth_tuple = (gradio_user, gradio_pass) if gradio_user and gradio_pass else None
+    timeout_cfg = httpx.Timeout(timeout=180.0, connect=45.0, read=180.0, write=60.0)
+    client = Client(endpoint_url.rstrip("/"), httpx_kwargs={"timeout": timeout_cfg})
 
-    client = Client(endpoint_url, auth=auth_tuple)
-    result = client.predict(
-        person_image=handle_file(person_path),
-        garment_image=handle_file(garment_path),
-        cloth_type=cloth_map.get(category, "upper"),
-        num_inference_steps=25,
-        guidance_scale=2.5,
-        seed=42,
-        api_name="/submit_function",
-    )
-    out_path, ssim_val, lpips_val = result[0], float(result[1]), float(result[2])
-    return Image.open(out_path).convert("RGB"), round(ssim_val, 4), round(lpips_val, 4)
+    person_file = handle_file(person_path)
+    cloth_file = handle_file(garment_path)
+
+    # CatVTON's submit_function indexes person_image["layers"][0]
+    person_payload = {
+        "background": person_file,
+        "layers": [person_file],
+        "composite": person_file,
+    }
+
+    try:
+        result = client.predict(
+            person_image=person_payload,
+            cloth_image=cloth_file,
+            cloth_type=cloth_map.get(category, "upper"),
+            num_inference_steps=20,
+            guidance_scale=2.5,
+            seed=42,
+            show_type="result only",
+            api_name="/submit_function",
+        )
+    except Exception:
+        print("[CatVTON client.predict traceback]:\n" + traceback.format_exc())
+        raise
+
+    out_path = _extract_result_path(result)
+    if not out_path:
+        raise ValueError(f"Empty or unparseable CatVTON result: {result!r}")
+
+    return Image.open(out_path).convert("RGB"), None, None
 
 
 @router.post("/generate")
@@ -154,8 +203,10 @@ async def generate_static_tryon(
         p_tmp.close()
         g_tmp.close()
         try:
-            person_pil.save(p_path, format="PNG")
-            garment_pil.save(g_path, format="PNG")
+            person_cat = _fit_for_catvton(person_pil, max_w=576, max_h=768)
+            garment_cat = _fit_for_catvton(garment_pil.convert("RGB"), max_w=576, max_h=768)
+            person_cat.save(p_path, format="PNG")
+            garment_cat.save(g_path, format="PNG")
             output_pil, ssim_score, lpips_score = run_remote_catvton(
                 p_path, g_path, category, vton_endpoint
             )

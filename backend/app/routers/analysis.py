@@ -1,12 +1,16 @@
 import json
+import logging
 from typing import List
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
 from ..database import get_db
 from ..models import ColorAnalysisRecord, User
 from ..schemas import ColorAnalysisHistoryItem, ColorAnalysisResponse
 from ..security import get_current_user
 from ..services.color_engine import analyze_portrait_bytes
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/analysis", tags=["Color Analysis"])
 
@@ -20,7 +24,8 @@ async def run_color_analysis(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    if portrait.content_type not in ALLOWED_TYPES:
+    content_type = (portrait.content_type or "").lower()
+    if content_type not in ALLOWED_TYPES:
         raise HTTPException(
             status_code=400,
             detail="Upload a JPG, PNG, or WebP portrait image.",
@@ -36,22 +41,26 @@ async def run_color_analysis(
         )
 
     try:
-        result = analyze_portrait_bytes(image_bytes)
-    except Exception as exc:
+        result = await run_in_threadpool(analyze_portrait_bytes, image_bytes)
+    except Exception:
+        logger.exception("Portrait color analysis failed for user_id=%s", current_user.id)
         raise HTTPException(
             status_code=422,
-            detail=f"Could not analyze portrait: {exc}",
+            detail="Could not analyze this portrait image. Try a clearer, well-lit photo.",
         )
+
+    metrics = result["metrics"]
+    lighting_messages = (result.get("lighting") or {}).get("messages") or []
 
     record = ColorAnalysisRecord(
         user_id=current_user.id,
-        lab_l=result["metrics"]["l_star"],
-        lab_a=result["metrics"]["a_star"],
-        lab_b=result["metrics"]["b_star"],
-        ita_deg=result["metrics"]["ita_deg"],
-        hue_angle_deg=result["metrics"]["hue_angle_deg"],
-        chroma=result["metrics"]["chroma"],
-        contrast_delta_l=result["metrics"]["contrast_delta_l"],
+        lab_l=metrics["l_star"],
+        lab_a=metrics["a_star"],
+        lab_b=metrics["b_star"],
+        ita_deg=metrics["ita_deg"],
+        hue_angle_deg=metrics["hue_angle_deg"],
+        chroma=metrics["chroma"],
+        contrast_delta_l=metrics["contrast_delta_l"],
         skin_depth=result["skin_depth"],
         undertone=result["undertone"],
         contrast_level=result["contrast_level"],
@@ -59,8 +68,8 @@ async def run_color_analysis(
         season=result["season"],
         sub_season=result["sub_season"],
         confidence=result["confidence"],
-        skin_hex=result["metrics"]["skin_hex"],
-        lighting_warning=json.dumps(result["lighting"]["messages"]),
+        skin_hex=metrics["skin_hex"],
+        lighting_warning=json.dumps(lighting_messages),
         source="cielab_ita",
     )
     db.add(record)

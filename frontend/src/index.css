@@ -49,6 +49,24 @@
     accent-color: #8570B5;
     cursor: pointer;
   }
+
+  /* Neutral keyboard focus outlines (overridden where Tailwind ring utilities apply) */
+  button:focus-visible,
+  a:focus-visible,
+  select:focus-visible,
+  input:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid #252525;
+    outline-offset: 2px;
+  }
+
+  .dark button:focus-visible,
+  .dark a:focus-visible,
+  .dark select:focus-visible,
+  .dark input:focus-visible,
+  .dark textarea:focus-visible {
+    outline-color: #EEE9F6;
+  }
 }
 
 /* Subtle scrollbar for horizontal swatch strips and racks */

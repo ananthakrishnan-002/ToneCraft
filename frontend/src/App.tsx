@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+﻿import React, { useEffect } from 'react';
 import {
   BrowserRouter,
   Navigate,
@@ -7,6 +7,7 @@ import {
   useLocation,
 } from 'react-router-dom';
 import { DashboardLayout } from './components/DashboardLayout';
+import { FaceScannerStudio } from './components/FaceScannerStudio';
 import { ToneCraftProvider, useToneCraft } from './context/ToneCraftContext';
 import { ForgotPasswordPage } from './pages/public/ForgotPasswordPage';
 import { LandingPage } from './pages/public/LandingPage';
@@ -62,6 +63,19 @@ const DashboardIndexRedirect: React.FC = () => {
   return <Navigate to={defaultPath} replace />;
 };
 
+// Wrapper so FaceScannerStudio receives the active auth token from ToneCraftContext
+const FaceGroomingRoute: React.FC = () => {
+  const toneCraft = useToneCraft() as { token?: string; accessToken?: string };
+  const authToken =
+    toneCraft.token ??
+    toneCraft.accessToken ??
+    localStorage.getItem('tonecraft_access_token') ?? localStorage.getItem('tonecraft_token') ??
+    localStorage.getItem('token') ??
+    '';
+
+  return <FaceScannerStudio token={authToken} />;
+};
+
 const AppRoutes: React.FC = () => {
   return (
     <>
@@ -106,6 +120,7 @@ const AppRoutes: React.FC = () => {
           <Route path="overview" element={<OverviewPage />} />
           <Route path="color-analysis" element={<ColorAnalysisPage />} />
           <Route path="stylist-scanner" element={<StylistScannerPage />} />
+          <Route path="face-grooming" element={<FaceGroomingRoute />} />
           <Route path="self-analysis" element={<SelfAnalysisPage />} />
 
           {/* Wardrobe, Outfits, Try-On & Shopping */}
@@ -139,3 +154,4 @@ export const App: React.FC = () => {
 };
 
 export default App;
+
